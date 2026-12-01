@@ -168,7 +168,7 @@ const imageName = (ref: string) => ref.slice(ref.lastIndexOf("/") + 1);
 function autoDeployText(j: Job): string {
   if (needsCheck(j)) return "멈춤 · 빌드 레포를 확인해야 해요";
   const onBuild = (j.buildRepos ?? []).filter((r) => r.on === "build");
-  const byTag = `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})`;
+  const byTag = `새 버전 빌드가 성공하면 배포 (${j.hookRule || "모든 태그"})`;
   if (!onBuild.length) return byTag;
   const refs = [...(j.image ? [j.image] : []), ...(j.extraImages ?? []).map((x) => x.ref)];
   const rest = refs.some((ref) => !onBuild.some((r) => !r.images.length || r.images.includes(ref)));
@@ -194,7 +194,7 @@ function BuildRepoLines({ job }: { job: Job }) {
             {r.branch && <span className="text-muted"> ({r.branch})</span>}
           </span>
           <span className={cx("text-[12px]", r.check ? "text-warn" : "text-muted")}>
-            {r.check ? "확인 필요 · 빌드하는 이미지를 골라 주세요" : `${r.images.map(imageName).join(", ") || "작업 전체"} · ${r.on === "build" ? "빌드 성공 시 배포" : "새 태그에 배포"}`}
+            {r.check ? "확인 필요 · 빌드하는 이미지를 골라 주세요" : `${r.images.map(imageName).join(", ") || "작업 전체"} · ${r.on === "build" ? "빌드가 성공할 때마다 배포" : "새 버전 빌드가 성공하면 배포"}`}
           </span>
         </span>
       ))}
@@ -660,7 +660,7 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
-                ["빌드 레포", j.buildRepos?.length ? <BuildRepoLines job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
+                ["빌드 레포", j.buildRepos?.length ? <BuildRepoLines job={j} /> : <span className="text-muted">아직 없음 · 이미지를 푸시하면 저절로 연결돼요</span>, "!whitespace-normal"],
                 ["링크", j.links?.length ? <JobLinks job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
                 ["안전장치", [j.protected && "운영 보호", j.lock && "동시 실행 잠금", j.rollback && "실패 시 되돌리기"].filter(Boolean).join(" · ") || "없음"],
                 [
@@ -825,7 +825,7 @@ function ImageBuilds({ job }: { job: Job }) {
               })}
             </tbody>
           </table>
-          {!builds.length && <Empty>{cur.linked ? "아직 받은 빌드가 없어요." : "작업 편집 → 설정에서 이 이미지를 빌드하는 레포를 넣으면 빌드가 여기에 모여요."}</Empty>}
+          {!builds.length && <Empty>{cur.linked ? "아직 받은 빌드가 없어요." : "다음에 이미지를 푸시할 때 저절로 연결돼요. 푸시했는데도 비어 있으면 작업 편집 → 설정에서 레포를 한 번 골라 주세요."}</Empty>}
         </TableWrap>
       </div>
     </Card>

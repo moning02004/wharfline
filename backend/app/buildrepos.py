@@ -8,10 +8,13 @@ Job.build_repos is a list of rows:
           same; a row without an address can't compare hosts and takes any
   branch  only this branch's builds; None: any
   images  refs of the job's images its builds push. Empty: the job has no version to pick, the row covers all of it
-  on      "build": a successful build deploys; "tag": a pushed tag of those images does (builds are only shown)
+  on      "tag": the images a build pushed, each with its own tag, deploy once the build succeeds (the usual
+          way; at once when nobody will say how the build ends). "build": every successful build deploys, for
+          repos that only push :latest
   check   nobody has said which images the repo builds: the job's auto-deploy waits until someone does
 
-An image no row covers deploys on its own pushed tags.
+An image no row covers deploys on its own pushed tags. Rows are mostly made by Wharfline: a push event that
+names its repo links the image (link), and so does another job that already has the image.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from urllib.parse import urlsplit
 
 Row = dict[str, Any]
 
-TRIGGERS = ("build", "tag")
+MAX_ROWS = 10
 REPO_RE = re.compile(r"^[^/\s]+(/[^/\s]+)+$")  # owner/name, or group/subgroup/name on GitLab
 PAGE_RE = re.compile(r"/(?:-|src|tree|blob|actions|pulls|issues|commit|commits)(?:/.*)?$")  # a page inside the repo
 
@@ -109,6 +112,31 @@ def refit(rows: list[Row] | None, image: str | None, extras: list[dict] | None) 
                 row = {**row, "images": [], "check": True}
         out.append(row)
     return out
+
+
+def link(rows: list[Row] | None, refs: list[str], ref: str, url: str, settles: bool) -> list[Row] | None:
+    """A job's rows with `ref` (one of its images, `refs`) built by the repo at `url`; None when nothing changes.
+
+    A row someone already has for the image always wins. `settles`: a row of this repo that needs a check is
+    settled by it. That is safe because such a row only deploys what its builds really push.
+    """
+    rows, found = list(rows or []), parse_url(url)
+    if not found or ref not in refs or any(covers(r, ref) for r in rows):
+        return None
+    url, repo = found
+    same = [n for n, r in enumerate(rows) if names(r, repo, host_of(url))]
+    unsure = [n for n in same if rows[n]["check"]]
+    joined = next((n for n in same if rows[n]["on"] == "tag" and not rows[n]["check"]), None)
+    if joined is not None:
+        images = {*rows[joined]["images"], ref}
+        rows[joined] = {**rows[joined], "images": [r for r in refs if r in images]}
+    elif unsure and settles:
+        rows[unsure[0]] = {**rows[unsure[0]], "images": [ref], "on": "tag", "check": False}
+    elif same or len(rows) >= MAX_ROWS:
+        return None  # someone set this repo up without the image
+    else:
+        rows.append({"url": url, "repo": repo, "branch": None, "images": [ref], "on": "tag", "check": False})
+    return rows
 
 
 def paused(rows: list[Row] | None) -> bool:

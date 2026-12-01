@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, errMsg, parseEnv } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
@@ -1908,7 +1908,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
               hint={
                 fixedSafety
                   ? "빌드 레포는 Owner나 Admin만 바꿀 수 있어요."
-                  : "저장소 주소를 그대로 붙여 넣고, 그 레포가 빌드하는 이미지를 골라요. 빌드가 작업에 보이고, 자동 배포를 켜면 고른 이미지만 새 버전으로 바꿔 배포해요. 레포가 없는 이미지는 새 태그가 올라오면 배포해요."
+                  : "보통은 비워 두세요. 이미지를 푸시할 때 웹훅이 레포를 알려 주면 저절로 연결돼요. 연결되지 않은 이미지만 레포를 한 번 고르면, 같은 이미지를 쓰는 다른 작업에도 연결돼요."
               }
             >
               <BuildRepoRows items={buildRepos} choices={imageChoices} onChange={setBuildRepos} disabled={fixedSafety} />
@@ -1924,8 +1924,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     title="자동 배포"
                     desc={
                       usedRepos.some((r) => r.on === "build")
-                        ? "빌드 레포의 빌드가 성공하면 고른 이미지를 배포해요. 빌드가 올린 태그가 있으면 규칙에 맞을 때만 그 태그로, 없으면 기본 태그로 배포해요."
-                        : "고른 규칙에 맞는 새 버전이 올라오면 바로 배포해요."
+                        ? "빌드가 성공하면 배포해요. 빌드가 올린 태그가 있으면 규칙에 맞을 때만 그 태그로, 없으면 기본 태그로 배포해요."
+                        : "고른 규칙에 맞는 새 버전이 올라오고 그 빌드가 성공하면 배포해요."
                     }
                   />
                   {hook && <HookRulePicker value={hookRule} onChange={setHookRule} disabled={fixedSafety} />}
@@ -2601,6 +2601,9 @@ function withSameVersion(images: string[], choices: ImageChoice[]): string[] {
 function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRepoDraft[]; choices: ImageChoice[]; onChange: (x: BuildRepoDraft[]) => void; disabled?: boolean }) {
   const set = (id: number, patch: Partial<BuildRepoDraft>) => onChange(items.map((x) => (x.id === id ? { ...x, ...patch } : x)));
   const refs = [...new Set(choices.map((x) => x.ref))];
+  // Repos the webhook has reported, so nobody has to look an address up.
+  const seen = useApi<string[]>(disabled ? null : "/integrations/repos").data ?? [];
+  const listId = useId();
   const toggle = (r: BuildRepoDraft, ref: string) => {
     const picked = pickedImages(r, choices);
     const group = r.on === "build" ? withSameVersion([ref], choices) : [ref];
@@ -2608,6 +2611,11 @@ function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRep
   };
   return (
     <div className="flex flex-col gap-2">
+      <datalist id={listId}>
+        {seen.map((u) => (
+          <option key={u} value={u} />
+        ))}
+      </datalist>
       {items.map((r) => {
         const picked = pickedImages(r, choices);
         return (
@@ -2620,7 +2628,8 @@ function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRep
                 mono
                 className="flex-1 min-w-0"
                 aria-label="빌드 레포 주소"
-                placeholder="https://github.com/acme/web"
+                placeholder="목록에서 고르거나 https:// 주소를 붙여 넣어요"
+                list={listId}
                 disabled={disabled}
                 value={r.url}
                 onChange={(e) => set(r.id, { url: e.target.value })}
@@ -2638,18 +2647,22 @@ function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRep
                 value={r.branch}
                 onChange={(e) => set(r.id, { branch: e.target.value })}
               />
-              <Select
-                aria-label="배포 시점"
-                disabled={disabled}
-                value={r.on}
-                onChange={(e) => {
-                  const on = e.target.value as BuildRepoDraft["on"];
-                  set(r.id, { on, images: on === "build" ? withSameVersion(picked, choices) : picked });
-                }}
+              <label
+                className="inline-flex items-center gap-1.5 text-[12.5px] text-muted cursor-pointer"
+                title="보통은 끄세요. 새 태그 없이 latest만 올리는 레포에서 켜요. 켜면 린트 같은 다른 빌드가 성공해도 배포돼요."
               >
-                <option value="build">빌드가 성공하면 배포</option>
-                <option value="tag">새 태그가 올라오면 배포 (빌드는 보기만)</option>
-              </Select>
+                <input
+                  type="checkbox"
+                  className="accent-(--accent) size-3.5"
+                  disabled={disabled}
+                  checked={r.on === "build"}
+                  onChange={(e) => {
+                    const on = e.target.checked ? "build" : "tag";
+                    set(r.id, { on, images: on === "build" ? withSameVersion(picked, choices) : picked });
+                  }}
+                />
+                latest만 올려요 (빌드가 성공할 때마다 배포)
+              </label>
             </div>
             {refs.length > 1 && (
               <div role="group" aria-label="이 레포가 빌드하는 이미지" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px]">
@@ -2667,7 +2680,7 @@ function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRep
       })}
       {!disabled && items.length < 10 && (
         <div>
-          <Button size="sm" icon="plus" onClick={() => onChange([...items, { id: ++stepSeq, url: "", branch: "", images: [], on: "build", check: false }])}>
+          <Button size="sm" icon="plus" onClick={() => onChange([...items, { id: ++stepSeq, url: "", branch: "", images: [], on: "tag", check: false }])}>
             빌드 레포 더하기
           </Button>
         </div>

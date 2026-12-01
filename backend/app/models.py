@@ -585,12 +585,19 @@ class Build(Base):
     url: Mapped[str | None] = mapped_column(Text)
     step: Mapped[str | None] = mapped_column(String(255))  # current job name while running
     tag: Mapped[str | None] = mapped_column(String(128))  # image tag pushed by this run
+    # Registered images it pushed: [{image, tag, held}]. held: not deployed yet, the build's success deploys it.
+    pushed: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     started_at: Mapped[float] = mapped_column(Float)
     updated_at: Mapped[float] = mapped_column(Float)
 
     @property
     def active(self) -> bool:
         return self.status in ("queued", "in_progress")
+
+    @property
+    def reports_end(self) -> bool:
+        """The whole run was reported, not just a job inside it, so its end will be too."""
+        return bool(self.run_number or self.workflow)
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "provider": self.provider, "host": self.host, "repo": self.repo, "runId": self.run_id, "runNumber": self.run_number, "workflow": self.workflow,

@@ -28,46 +28,67 @@ router = APIRouter(prefix="/api", tags=["integrations"], dependencies=[Depends(r
 NEEDS_CHECK = "빌드 레포가 빌드하는 이미지를 확인해야 해요"
 
 
+def _queue_image(db: Session, job: m.Job, ref: str, tag: str, built: m.Build | None) -> bool:
+    """Queue a job's auto-deploy of a new tag of one of its images, when its settings say so."""
+    if ref not in buildrepos.refs_of(job.image, job.extra_images):
+        return False
+    if buildrepos.paused(job.build_repos):
+        s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {NEEDS_CHECK}", "warn")
+        return False
+    if buildrepos.deploys_on_build(job.build_repos, ref):
+        return False  # the build's success deploys this image, with or without a new tag (auto_deploy_build)
+    if not githooks.tag_matches(job.hook_rule or "v", tag):
+        return False  # not a tag this job deploys automatically
+    rows = buildrepos.rows_for(job.build_repos, ref)
+    if built and built.branch and rows and not any(r["branch"] in (None, built.branch) for r in rows):
+        return False  # a branch this job doesn't follow
+    # A named image gets the new tag; a watched-only one (written tag in the file) just redeploys.
+    extra = {x["var"]: tag for x in job.extra_images or [] if x["ref"] == ref and x["var"]}
+    runner.queue_auto(job.id, tag if job.image == ref else None, extra, built.id if built else None,
+                      targets=buildrepos.image_targets(ref, job.image, job.extra_images))
+    s.log_act(db, "자동 배포 예약", f"{job.name} · {ref}:{tag}")
+    return True
+
+
+def _hooked_jobs(db: Session) -> list[m.Job]:
+    return list(db.scalars(select(m.Job).where(m.Job.hook.is_(True)).order_by(m.Job.ord)))
+
+
 def auto_deploy(db: Session, released: list[tuple[m.Image, str]]) -> list[str]:
     """Queue auto-deploys for jobs with auto-deploy on, for each newly pushed release tag. Returns the job names.
 
-    The tag goes to whichever watched image it belongs to (the main one or an extra one); the other
+    A tag whose build still runs waits for the build to succeed (auto_deploy_build), so all its images go out
+    together. The tag goes to whichever watched image it belongs to (the main one or an extra one); the other
     images keep the version running now. Pushes close together go out as one run (runner.queue_auto).
     A protected job is not started: its run waits for an Owner/Admin to approve it.
     """
     queued: list[str] = []
     for img, tag in released:
-        for job in db.scalars(select(m.Job).where(m.Job.hook.is_(True)).order_by(m.Job.ord)):
-            if img.ref not in buildrepos.refs_of(job.image, job.extra_images):
-                continue
-            if buildrepos.paused(job.build_repos):
-                s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {NEEDS_CHECK}", "warn")
-                continue
-            if buildrepos.deploys_on_build(job.build_repos, img.ref):
-                continue  # the build's success deploys this image (auto_deploy_build)
-            if not githooks.tag_matches(job.hook_rule or "v", tag):
-                continue  # not a tag this job deploys automatically
-            built = githooks.build_for_tag(db, job.build_repos, img.ref, tag)
-            # A named image gets the new tag; a watched-only one (written tag in the file) just redeploys.
-            extra = {x["var"]: tag for x in job.extra_images or [] if x["ref"] == img.ref and x["var"]}
-            runner.queue_auto(job.id, tag if job.image == img.ref else None, extra, built.id if built else None,
-                              targets=buildrepos.image_targets(img.ref, job.image, job.extra_images))
-            if job.name not in queued:
-                queued.append(job.name)
-                s.log_act(db, "자동 배포 예약", f"{job.name} · {img.ref}:{tag}")
-    return queued
+        built, held = githooks.pushed_by(db, img.ref, tag)
+        if not held:
+            queued += [j.name for j in _hooked_jobs(db) if _queue_image(db, j, img.ref, tag, built)]
+    return list(dict.fromkeys(queued))
 
 
 def auto_deploy_build(db: Session, b: m.Build) -> list[str]:
-    """A build just succeeded: deploy the jobs with auto-deploy on that follow its repo (and branch).
+    """A build just ended. When it succeeded, deploy what it pushed, and the jobs that deploy on every success.
 
-    Only the images the job says this repo builds get the build's tag, when it fits the job's rule; the others keep
-    the version running now. A build with no tag known (e.g. it pushed only :latest) redeploys the default tag.
-    A test build never deploys, nor does a job whose build repos need a check.
+    For the latter only the images the job says this repo builds get the build's tag, when it fits the job's rule;
+    the others keep the version running now. A build with no tag known (e.g. it pushed only :latest) redeploys the
+    default tag. A test build never deploys, nor does a job whose build repos need a check.
     """
     queued: list[str] = []
-    if b.status != "success" or githooks.is_test_tag(b.tag):
+    held = [x for x in b.pushed or [] if x["held"]]
+    label = f"{b.repo} #{b.run_number or b.run_id}"
+    if githooks.is_test_tag(b.tag):
         return queued
+    if b.status != "success":
+        if held:  # kept: a rerun that succeeds deploys them
+            s.log_act(db, "자동 배포 안 함", f"{label} · 빌드가 성공하지 않아서 올린 이미지 {len(held)}개를 배포하지 않았어요", "warn")
+        return queued
+    for x in held:
+        queued += [j.name for j in _hooked_jobs(db) if _queue_image(db, j, x["image"], x["tag"], b)]
+    b.pushed = [{**x, "held": False} for x in b.pushed or []]
     for job in githooks.jobs_of_repo(db, b.repo, b.host):
         rows = [r for r in job.build_repos if r["on"] == "build" and buildrepos.follows(r, b.repo, b.host, b.branch)]
         if not job.hook or not rows:
@@ -76,15 +97,15 @@ def auto_deploy_build(db: Session, b: m.Build) -> list[str]:
             s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {NEEDS_CHECK}", "warn")
             continue
         if b.tag and not githooks.tag_matches(job.hook_rule or "v", b.tag):
-            s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {b.repo} #{b.run_number or b.run_id} 태그 {b.tag}가 규칙에 안 맞아요", "warn")
+            s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {label} 태그 {b.tag}가 규칙에 안 맞아요", "warn")
             continue
         tag, extra = buildrepos.build_tags(rows, job.image, job.default_tag, job.extra_images, b.tag)
         runner.queue_auto(job.id, tag, extra, b.id, f"빌드 성공 #{b.run_number or b.run_id}",
                           targets=buildrepos.build_targets(rows, job.image, job.extra_images))
         queued.append(job.name)
         what = ", ".join(([tag] if tag else []) + [f"{k}={v}" for k, v in extra.items()])
-        s.log_act(db, "자동 배포 예약", f"{job.name} · {b.repo} #{b.run_number or b.run_id}{f' → {what}' if what else ''}")
-    return queued
+        s.log_act(db, "자동 배포 예약", f"{job.name} · {label}{f' → {what}' if what else ''}")
+    return list(dict.fromkeys(queued))
 
 
 def process(db: Session, provider: str, event: str, payload: dict) -> dict:
@@ -116,6 +137,7 @@ def process(db: Session, provider: str, event: str, payload: dict) -> dict:
         queued += auto_deploy(db, released)
     if build is not None and getattr(build, "finished_now", False):
         queued += [n for n in auto_deploy_build(db, build) if n not in queued]
+        db.commit()
     if released or queued:
         out["queued"] = queued
         db.commit()
@@ -244,6 +266,12 @@ def git_new_secret(db: Session = Depends(get_db)):
     s.log_act(db, "Git 웹훅 비밀값 발급", "이전 비밀값은 더 이상 쓸 수 없어요", "warn")
     db.commit()
     return {"secret": value}
+
+
+@router.get("/integrations/repos", dependencies=[Depends(require("resources"))])
+def list_seen_repos(db: Session = Depends(get_db)):
+    """Repo addresses to pick from in the job editor, so nobody has to paste one."""
+    return githooks.seen_repos(db)
 
 
 @router.get("/builds")

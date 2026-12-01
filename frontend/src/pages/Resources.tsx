@@ -130,39 +130,62 @@ export function Webhooks() {
 function StatusCheckCard() {
   const { toast } = useApp();
   const base = `${window.location.origin}/api/hooks/status`;
+  // Kept in one file, so Claude runs the same short command every time (and asks to run it once, not at every step).
   const script = [
-    "# 이 프로젝트 폴더에서 실행해요. git 에 저장된 로그인을 그대로 써요(어느 Git 서버든 같아요).",
-    'SHA="push 한 커밋의 전체 해시"',
-    'AFTER=""   # 처음에는 비우고, 다음부터는 바로 전 응답의 state',
-    'REMOTE=$(git remote get-url origin)',
+    "#!/bin/sh",
+    "# push 한 커밋이 배포됐는지 Wharfline 에 물어봐요. 사용법: sh scripts/wharfline-status.sh <커밋 해시> [바로 전 응답의 state]",
+    "# git 에 저장된 로그인을 그대로 쓰고(어느 Git 서버든 같아요), 화면에 출력하지 않아요.",
+    'SHA=${1:?커밋 해시를 넣어 주세요}',
+    'AFTER=${2:-}',
+    'REMOTE=$(git remote get-url origin) || exit 1',
     'case "$REMOTE" in',
     '  http://*|https://*) LOGIN_URL=$REMOTE; REPO=$(echo "$REMOTE" | sed -E \'s#^(https?://)([^@/]*@)?#\\1#\');;',
     '  ssh://*) REPO=$(echo "$REMOTE" | sed -E \'s#^ssh://([^@/]*@)?([^/:]+)(:[0-9]+)?/#https://\\2/#\'); LOGIN_URL=$REPO;;',
     '  *) REPO=$(echo "$REMOTE" | sed -E \'s#^([^@/]*@)?([^:/]+):/?#https://\\2/#\'); LOGIN_URL=$REPO;;',
     'esac',
     'AUTH=$(printf "url=%s\\n\\n" "$LOGIN_URL" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk \'/^username=/{u=substr($0,10)} /^password=/{p=substr($0,10)} END{printf "%s:%s", u, p}\' | base64 | tr -d "\\n")',
-    `curl -sS -G -H "Authorization: Basic $AUTH" --data-urlencode "repo=$REPO" -d "sha=$SHA" -d "after=$AFTER" -d wait=50 "${base}"`,
+    `curl -sS -G -H "Authorization: Basic $AUTH" --data-urlencode "repo=$REPO" --data-urlencode "sha=$SHA" --data-urlencode "after=$AFTER" -d wait=50 "${base}"`,
+  ].join("\n");
+  const claudeMd = [
+    "## 푸시한 뒤 배포 확인",
+    "",
+    "main 에 push 하면 자동으로 빌드되고 배포돼. push 한 뒤에는 묻지 말고 끝날 때까지 확인해 줘.",
+    "사용자는 개발자가 아니니까 명령어, JSON, 커밋 해시 같은 말은 하지 말고 아래대로만 알려 줘.",
+    "",
+    "1. `git rev-parse HEAD` 로 push 한 커밋의 해시를 알아내.",
+    "2. `sh scripts/wharfline-status.sh <해시>` 를 실행해. 다음부터는 `sh scripts/wharfline-status.sh <해시> <바로 전 응답의 state>` 로 실행해. 한 번에 최대 50초 걸려. 반복문으로 묶지 말고 한 번씩 실행해.",
+    "3. 응답의 message 가 바로 전과 다르면 고치지 말고 그대로 보여 줘. state 가 no_build 면 보여 주지 마.",
+    "4. done 이 true 가 될 때까지 2번과 3번을 반복해. state 가 waiting_approval 이면 message 를 보여 주고 멈춰.",
+    "",
+    "보통 이렇게 보여:",
+    "- 빌드중이에요.",
+    "- 빌드가 완료되어 배포가 진행중이에요.",
+    "- 배포가 완료되었어요. 링크를 확인해보세요. (링크)",
+    "",
+    "이럴 때는:",
+    "- no_build 가 5분 넘게 이어지면: \"빌드 소식이 오지 않아요. 관리자에게 알려 주세요.\" 라고 하고 멈춰.",
+    "- 같은 state 가 30분 넘게 이어지면: \"평소보다 오래 걸려요. 관리자에게 알려 주세요.\" 라고 하고 멈춰.",
+    "- 응답에 state 가 없으면 오류야. \"배포 상태를 확인하지 못했어요. 관리자에게 알려 주세요.\" 라고 하고 detail 을 보여 주고 멈춰. push 는 이미 됐으니 다시 하지 마.",
+    "- build_failed 나 deploy_failed 면 message 를 보여 주고 멈춰. 시키지 않으면 고치거나 다시 push 하지 마.",
+    "- superseded 는 실패가 아니야. \"더 새로운 수정이 대신 배포되고 있어요.\" 라고 하고, supersededBy 의 sha 가 있으면 그 해시로 2번부터 다시 해(state 없이). 없으면 멈춰.",
+    "- partly_deployed 면 \"일부만 배포됐어요. 관리자에게 알려 주세요.\" 라고 하고 멈춰.",
   ].join("\n");
   const prompt = [
-    "main 에 push 한 뒤에는 배포가 끝날 때까지 확인하면서, 단계가 바뀔 때마다 나에게 바로 알려 줘.",
+    "이 프로젝트에서 push 한 뒤 배포를 확인할 수 있게 설정해 줘.",
     "",
-    "1. push 한 커밋의 해시를 SHA 에 넣고 아래 명령을 이 프로젝트 폴더에서 실행해. 로그인 값(AUTH, LOGIN_URL)은 절대 출력하지 마.",
-    "2. 결과 JSON 의 message 를 고치거나 덧붙이지 말고 그대로 보여 줘. 바로 전에 보여 준 message 와 같으면 다시 보여 주지 마. state 가 no_build 일 때도 보여 주지 마.",
-    "3. done 이 false 면 AFTER 에 그 state 를 넣고 다시 실행해. 한 번에 최대 50초 기다려. 여러 번을 한 명령으로 묶어 반복하지 말고, 한 번 실행할 때마다 message 를 보여 줘.",
-    "4. done 이 true 면 끝내. state 가 waiting_approval 이면 message 를 보여 주고 거기서 멈춰.",
-    "5. no_build 가 5분 넘게 이어지면 멈추고, 저장소의 웹훅 설정과 Wharfline 작업의 빌드 레포 주소를 확인하라고 알려 줘. JSON 에 state 가 없으면 오류니까 detail 을 보여 주고 멈춰.",
+    "1. `scripts/wharfline-status.sh` 파일을 아래 내용 그대로 만들어 줘.",
     "",
-    "정상이면 이 순서로 보여:",
-    "- 서버에 적용할 수 있게 빌드중이에요.",
-    "- 빌드가 완료되어 배포를 시작합니다.",
-    "- 배포가 완료되었습니다. (링크) 에 접속해서 확인해보세요.",
-    "",
-    "state 가 superseded 면 배포 실패가 아니야. message 를 보여 준 다음 supersededBy 를 봐: sha 가 있으면 SHA 를 그 커밋으로 바꾸고 AFTER 를 비워서 다시 확인하고, 없으면 supersededBy 의 배포 번호(no)와 status 를 알려 줘.",
-    "state 가 partly_deployed 면 일부만 배포된 거야. deploys 의 images 에서 배포된 이미지와 대체된 이미지를 나눠서 알려 줘.",
-    "",
-    "```sh",
+    "````sh",
     script,
-    "```",
+    "````",
+    "",
+    "2. `CLAUDE.md` 에 아래 내용을 그대로 추가해 줘. 파일이 없으면 만들고, 있던 내용은 지우지 마. 예전 Wharfline 배포 확인 안내가 있으면 이걸로 바꿔 줘.",
+    "",
+    "````md",
+    claudeMd,
+    "````",
+    "",
+    "3. 두 파일이 .gitignore 에 걸리지 않는지 확인하고, 바뀐 내용을 나에게 보여 줘. 내가 좋다고 하면 두 파일만 커밋해서 push 해 줘.",
   ].join("\n");
   return (
     <Card>
@@ -198,8 +221,8 @@ function StatusCheckCard() {
           </ul>
         </div>
         <Field
-          label="Claude 앱에 붙여 넣을 안내"
-          hint="프로젝트의 CLAUDE.md 에 넣어 두면 push 할 때마다 빌드 중 → 배포 시작 → 배포 완료를 차례로 알려 주고, 끝나면 링크를 보여 줘요."
+          label="Claude에게 한 번 붙여 넣기"
+          hint="프로젝트마다 관리자가 한 번만 하면 돼요. Claude가 CLAUDE.md와 확인용 스크립트를 만들어요. 다른 사람은 그 커밋을 받으면, push할 때마다 빌드중 → 배포 진행중 → 배포 완료와 링크를 차례로 봐요."
           right={
             <Button size="sm" icon="copy" onClick={() => copyText(prompt, toast)}>
               복사
@@ -527,9 +550,9 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
               <li key={`${provider}-${i}`}>{step}</li>
             ))}
             <li>
-              작업 편집 → 설정 → <B>빌드 레포</B>에 저장소 주소를 <Mono>https://</Mono>부터 붙여 넣고, 그 레포가 빌드하는 이미지를 골라요. 그러면 빌드가
-              작업에 보이고, 자동 배포를 켜 두면 빌드가 성공했을 때 고른 이미지만 새 버전으로 배포돼요. 빌드 레포가 없는 이미지는 작업의 규칙에 맞는 새 태그가
-              올라오면 배포돼요.
+              <B>빌드 레포</B>는 이미지를 푸시할 때 저절로 연결돼요. 푸시 알림에 레포가 없어서 연결되지 않은 이미지만 작업 편집 → 설정에서 한 번 골라 주세요.
+              자동 배포를 켜 두면 새 이미지가 올라오고 <B>그 빌드가 성공했을 때</B> 한 번에 배포돼요. 빌드가 끝났는지 알려면 빌드 전체의 시작·완료
+              이벤트(Workflow run)를 꼭 켜 주세요.
             </li>
             <li className="text-faint">
               {name} 서버가 이 주소로 접속할 수 있어야 해요(localhost는 안 돼요).{" "}

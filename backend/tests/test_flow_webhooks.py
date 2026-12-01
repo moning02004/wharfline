@@ -59,9 +59,10 @@ def test_gitea_build_progress_then_success_and_auto_deploy(client, login, secret
     pkg = {"action": "created", "package": {"type": "container", "name": "hook-demo", "version": "v1.0.1", "owner": {"login": "acme"}}}
     r = send_hook(client, secret, "package", pkg).json()
     assert r["tags"] == [f"{IMAGE}:v1.0.1"]
-    assert r["queued"] == ["hook · demo"]  # auto-deploy queued for the job with 자동 배포 on
+    assert r["queued"] == []  # the build still runs
 
-    send_hook(client, secret, "workflow_run", run_payload(5001, "completed", "success"))
+    r = send_hook(client, secret, "workflow_run", run_payload(5001, "completed", "success")).json()
+    assert r["queued"] == ["hook · demo"]  # auto-deploy queued for the job with 자동 배포 on
     b = _build(client, hook_job["id"])
     assert b["status"] == "success" and not b["active"] and b["tag"] == "v1.0.1"  # 빌드 성공 → v1.0.1
 

@@ -264,7 +264,7 @@ class BuildRepoIn(BaseModel):
     url: str  # https://host/owner/name; a saved row without an address may send its owner/name back
     branch: str = ""  # only builds of this branch; empty: any
     images: list[str] = []  # refs of the job's images it builds; may be empty when the job has one image, or none with a version
-    on: Literal["build", "tag"] = "build"  # deploy when a build succeeds, or when a tag of those images is pushed
+    on: Literal["build", "tag"] = "build"  # see app/buildrepos.py
 
 
 class JobIn(BaseModel):
@@ -403,14 +403,13 @@ MAX_EXTRA_IMAGES = 10
 
 
 BRANCH_RE = re.compile(r"^[^\s~^:?*\[\\]{1,255}$")
-MAX_BUILD_REPOS = 10
 MAX_LINKS = 20
 
 
 def check_build_repos(items: list[BuildRepoIn], image: str | None, extras: list[dict], current: list[dict]) -> list[dict]:
     """Rows for Job.build_repos. Saving them says which images each repo builds, so none needs a check any more."""
-    if len(items) > MAX_BUILD_REPOS:
-        raise HTTPException(400, f"빌드 레포는 {MAX_BUILD_REPOS}개까지 넣을 수 있어요.")
+    if len(items) > buildrepos.MAX_ROWS:
+        raise HTTPException(400, f"빌드 레포는 {buildrepos.MAX_ROWS}개까지 넣을 수 있어요.")
     out: list[dict] = []
     for it in items:
         text = it.url.strip()
@@ -433,6 +432,16 @@ def check_build_repos(items: list[BuildRepoIn], image: str | None, extras: list[
             raise HTTPException(400, f"{url or repo}: {e}") from e
         out.append({"url": url, "repo": repo, "branch": branch or None, "images": images, "on": it.on, "check": False})
     return out
+
+
+def share_links(db: Session, job: m.Job, before: list[dict]) -> None:
+    """Images someone just gave a repo in this job get it in the other jobs that use them and have none."""
+    had = {ref for r in before for ref in r["images"]}
+    db.flush()
+    for r in job.build_repos:
+        for ref in r["images"]:
+            if r["url"] and not r["check"] and ref not in had:
+                githooks.link_image(db, ref, r["url"])
 
 
 def check_links(items: list[LinkIn]) -> list[dict[str, str]] | None:
@@ -797,10 +806,11 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None,
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
     )
-    job.build_repos = check_build_repos(body.buildRepos or [], ref, extras, [])
+    refs = buildrepos.refs_of(ref, extras)
+    job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
     job.links = check_links(body.links or [])
     db.add(job)
-    db.flush()
+    share_links(db, job, [])
     save_secret_vars(db, job.id, secret_vars)
     save_file_version(db, job, None, job.files)
     how = f"{repo.name}/{path}" if repo else f"올린 플레이북 {path}" if body.playbook.source == "upload" else f"SSH 스크립트 {len(script or [])}단계"
@@ -880,6 +890,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
     }
+    refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
+    new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
     changed += [k for k in new if new[k] != old[k] and k not in changed]
 
     job.name, job.repo, job.book, job.script, job.service_path = name, repo.name if repo else None, path, script, service_path
@@ -897,6 +909,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.run_user = new["runUser"]
     job.build_repos = new["build"]
     job.links = new["links"]
+    share_links(db, job, old["build"])
 
     if changed:
         labels = ", ".join(FIELD_LABELS[k] for k in FIELD_LABELS if k in changed)

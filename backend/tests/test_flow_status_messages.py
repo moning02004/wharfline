@@ -53,7 +53,7 @@ def test_messages_from_push_to_deployed(client, login, secret, pusher, monkeypat
     url, sha = "https://github.com/acme/gh-steps", "c0ffee1234"
     _hook(client, secret, "steps", 9701, "in_progress")
     st = _ask(client, url, sha=sha).json()
-    assert (st["state"], st["message"]) == ("building", "서버에 적용할 수 있게 빌드중이에요.")
+    assert (st["state"], st["message"]) == ("building", "빌드중이에요.")
 
     pkg = _pkg("gh-steps", "v2", "acme/gh-steps")
     pkg["repository"]["html_url"] = url
@@ -65,7 +65,7 @@ def test_messages_from_push_to_deployed(client, login, secret, pusher, monkeypat
         after = st["state"]
         if st["message"] not in seen:
             seen.append(st["message"])
-    assert seen == ["빌드가 완료되어 배포를 시작합니다.", "배포가 완료되었습니다. https://steps.domain.com 에 접속해서 확인해보세요."]
+    assert seen == ["빌드가 완료되어 배포가 진행중이에요.", "배포가 완료되었어요. 링크를 확인해보세요. https://steps.domain.com"]
     assert st["ok"]
 
 
@@ -82,7 +82,7 @@ def test_messages_when_the_build_fails_or_there_is_no_link(client, login, secret
     _hook(client, secret, "nolink", 9802, "completed", "success")
     while not st["ok"]:
         st = _ask(client, url, wait=5, after=st["state"]).json()
-    assert st["message"] == "배포가 완료되었습니다."
+    assert st["message"] == "배포가 완료되었어요."
 
 
 def test_after_answers_at_once_when_the_state_is_new_and_waits_when_it_is_not(client, login, secret, pusher):
@@ -108,3 +108,26 @@ def test_after_answers_at_once_when_the_state_is_new_and_waits_when_it_is_not(cl
     st = _ask(client, url, wait=12, after="building").json()
     t.join()
     assert st["state"] == "build_failed"
+
+
+def test_messages_when_wharfline_linked_the_repo_itself(client, login, secret, pusher, monkeypatch):
+    """The usual setup: nobody filled in a build repo, and a build pushes its image before it ends."""
+    monkeypatch.setattr(runner, "AUTO_DELAY", 1.0)
+    login(OWNER)
+    inv = client.get("/api/inventory").json()[0]["name"]
+    r = client.post("/api/jobs", json=builtin_job("gh · self", inv, "ghcr.io/acme/gh-self:v1", hook=True, links=[{"name": "", "url": "https://self.domain.com"}]))
+    assert r.status_code == 200 and r.json()["buildRepos"] == []
+    set_session_cookie(client, None)
+    url = "https://github.com/acme/gh-self"
+    _hook(client, secret, "self", 9951, "in_progress")
+    pkg = _pkg("gh-self", "v2", "acme/gh-self")
+    pkg["repository"]["html_url"] = url
+    send_hook(client, secret, "package", pkg)
+    st, seen = _ask(client, url, after="").json(), []
+    seen.append(st["message"])
+    _hook(client, secret, "self", 9951, "completed", "success")
+    while not st["done"]:
+        st = _ask(client, url, wait=10, after=st["state"]).json()
+        if st["message"] != seen[-1]:
+            seen.append(st["message"])
+    assert seen == ["빌드중이에요.", "빌드가 완료되어 배포가 진행중이에요.", "배포가 완료되었어요. 링크를 확인해보세요. https://self.domain.com"]

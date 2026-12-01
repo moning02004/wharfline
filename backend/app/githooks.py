@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from . import buildrepos, crypto
@@ -177,6 +177,31 @@ def _host(payload: dict, *urls: Any) -> str:
     return next((h for h in found if h), "")[:255]
 
 
+def _address(payload: dict, repo: str) -> str:
+    """The web address an event gives for its repo; "" when it gives none."""
+    named, project = payload.get("repository") or {}, payload.get("project") or {}
+    found = (buildrepos.parse_url(str(u or "")) for u in (named.get("html_url"), project.get("web_url"), named.get("homepage")))
+    return next((x[0] for x in found if x and x[1] == repo), "")
+
+
+def learn_address(db: Session, repo: str, url: str) -> None:
+    """Rows saved without an address get the one an event gives, unless a repo of this name is known on another host."""
+    if not url:
+        return
+    host = buildrepos.host_of(url)
+    jobs = list(db.scalars(select(m.Job).where(m.Job.build_repos.contains([{"repo": repo}]))))
+    rows = [r for j in jobs for r in j.build_repos if r["repo"] == repo]
+    if all(r["url"] for r in rows) or any(buildrepos.host_of(r["url"]) not in ("", host) for r in rows):
+        return
+    if db.scalar(select(m.Build.id).where(m.Build.repo == repo, m.Build.host.notin_(("", host))).limit(1)):
+        return
+    for job in jobs:
+        mine = [r for r in job.build_repos if r["repo"] == repo]
+        if any(not r["url"] for r in mine):
+            job.build_repos = [{**r, "url": r["url"] or url} if r["repo"] == repo else r for r in job.build_repos]
+            s.log_act(db, "빌드 레포 주소 자동 입력", f"{job.name} ← {url}")
+
+
 def _stored_build(db: Session, provider: str, repo: str, run_id: int, host: str) -> m.Build | None:
     """The build an event is about. When the event or the stored build has no host, the provider tells hosts apart."""
     q = select(m.Build).where(m.Build.repo == repo, m.Build.run_id == run_id)
@@ -220,6 +245,8 @@ def apply_run(db: Session, info: RunInfo) -> m.Build:
     """Store a run's new state and log when it starts or ends."""
     b = _upsert_build(db, info.provider, info.repo, info.run_id, info.host)
     was_active = b.active
+    if b.status == "success" and info.status in ("queued", "in_progress"):
+        b.tag, b.pushed = None, []  # a rerun after a success starts over; after a failure it still has to deploy what was pushed
     b.run_number = info.run_number or b.run_number
     b.workflow = (info.workflow or b.workflow or "")[:255]
     b.title = (info.title or b.title or "")[:512]
@@ -273,6 +300,7 @@ def handle_workflow_run(db: Session, payload: dict, provider: str = "gitea") -> 
     run, repo = payload.get("workflow_run") or {}, _repo(payload)
     if not repo or not run.get("id"):
         return None
+    learn_address(db, repo, _address(payload, repo))
     return apply_run(db, RunInfo(
         provider=provider, repo=repo, run_id=int(run["id"]), status=_status(run), host=_host(payload, run.get("html_url")), run_number=run.get("run_number"),
         workflow=str(run.get("name") or (payload.get("workflow") or {}).get("name") or ""),
@@ -300,6 +328,7 @@ def handle_gitlab_pipeline(db: Session, payload: dict) -> tuple[m.Build | None, 
     project, commit = payload.get("project") or {}, payload.get("commit") or {}
     running = [j for j in payload.get("builds") or [] if str(j.get("status")).lower() == "running"]
     web = str(project.get("web_url") or "").rstrip("/")
+    learn_address(db, repo, _address(payload, repo))
     b = apply_run(db, RunInfo(
         provider="gitlab", repo=repo, run_id=int(attrs["id"]), host=_host(payload, attrs.get("url")), status=gitlab_status(str(attrs.get("status") or "")),
         run_number=attrs.get("iid"), workflow=str(attrs.get("name") or "pipeline"),
@@ -376,6 +405,41 @@ def _repo_building(db: Session, ref: str) -> tuple[str, str] | None:
     return repos.pop() if len(repos) == 1 else None
 
 
+def known_address(db: Session, ref: str) -> str | None:
+    """The address of the one repo jobs say builds this image; None when there is none, or more than one."""
+    found = {(r["repo"], buildrepos.host_of(r["url"])): r["url"] for r in _rows_naming(db, ref) if r["url"]}
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def link_image(db: Session, ref: str, url: str, settles: bool = False) -> None:
+    """Link an image to the repo that builds it in every job that uses the image and has no repo for it yet."""
+    for job in db.scalars(select(m.Job).order_by(m.Job.ord)):
+        rows = buildrepos.link(job.build_repos, buildrepos.refs_of(job.image, job.extra_images), ref, url, settles)
+        if rows is not None:
+            job.build_repos = rows
+            s.log_act(db, "빌드 레포 자동 연결", f"{job.name} · {ref} ← {url}")
+
+
+def with_known(db: Session, rows: list[dict[str, Any]], refs: list[str], new: list[str]) -> list[dict[str, Any]]:
+    """A job's rows with the repos other jobs have for its `new` images."""
+    for ref in new:
+        if url := known_address(db, ref):
+            rows = buildrepos.link(rows, refs, ref, url, settles=False) or rows
+    return rows
+
+
+def seen_repos(db: Session) -> list[str]:
+    """Addresses of the repos jobs use and of those the webhook reported builds of, to pick from."""
+    out = {r["url"] for rows in db.scalars(select(m.Job.build_repos)) for r in rows or [] if r["url"]}
+    known = {(buildrepos.host_of(u), (buildrepos.parse_url(u) or ("", ""))[1]) for u in out}
+    for host, repo, url in db.execute(select(m.Build.host, m.Build.repo, func.max(m.Build.url)).where(m.Build.url.is_not(None))
+                                      .group_by(m.Build.host, m.Build.repo)):
+        at = url.lower().find(f"/{repo}/")
+        if host and at > 0 and (host, repo) not in known and buildrepos.host_of(url) == host:
+            out.add(url[:at + 1 + len(repo)])
+    return sorted(out, key=str.lower)
+
+
 def _of_other_host(db: Session, ref: str, repo: str, host: str) -> bool:
     """Jobs say a repo of this name builds the image, but only one on another host: this push isn't the image's."""
     rows = [r for r in _rows_naming(db, ref) if r["repo"] == repo]
@@ -393,18 +457,18 @@ def is_test_tag(tag: str | None) -> bool:
     return bool(tag) and str(tag).startswith(TEST_TAG_PREFIX)
 
 
-def _recent_build(db: Session, repo: str, host: str) -> m.Build | None:
-    """The build that most likely just pushed an image: one still running, else the one updated last."""
-    running = m.Build.status.in_(("queued", "in_progress"))
-    return db.scalar(_of_repo(repo, host).where(m.Build.tag.is_(None), m.Build.updated_at > time.time() - 3600)
-                     .order_by(running.desc(), m.Build.updated_at.desc()).limit(1))
-
-
-def _tag_build(db: Session, repo: str, host: str, tag: str) -> None:
-    """Note the tag on the build that pushed it. A build may push several images with one tag: later pushes change nothing."""
-    known = db.scalar(_of_repo(repo, host).where(m.Build.tag == tag, m.Build.updated_at > time.time() - 3600).limit(1))
-    if known is None and (recent := _recent_build(db, repo, host)):
-        recent.tag = tag
+def _tag_build(db: Session, repo: str, host: str, tag: str) -> m.Build | None:
+    """The build that pushed this tag: one that has the tag already (a build may push several images), else one
+    running now (its first tag is noted on it), else the last to succeed. Never a 시험 빌드. None when there is none."""
+    recent = list(db.scalars(_of_repo(repo, host).where(
+        m.Build.updated_at > time.time() - 3600).order_by(m.Build.updated_at.desc(), m.Build.id.desc())))
+    real = [b for b in recent if is_test_tag(tag) or not is_test_tag(b.tag)]
+    running = [b for b in real if b.active]
+    b = next((x for x in real if x.tag == tag), None) or next((x for x in running if not x.tag), None) \
+        or next(iter(running), None) or next((x for x in real if x.status == "success" and not x.tag), None)
+    if b and not b.tag:
+        b.tag = tag
+    return b
 
 
 def record_tag(db: Session, images: list[m.Image], tag: str, source: tuple[str, str] | None = None) -> list[tuple[m.Image, str]]:
@@ -425,10 +489,18 @@ def record_tag(db: Session, images: list[m.Image], tag: str, source: tuple[str, 
             continue
         img.tags.append(m.ImageTag(name=tag, digest="", pushed="방금", pushed_at=time.time()))
         s.log_act(db, "새 이미지 태그", f"{img.ref}:{tag}")
-        if built_by := source or _repo_building(db, img.ref):
-            _tag_build(db, *built_by, tag)
+        # The repo the event names, else (it has no build, say the package sits in another repo) the one jobs name.
+        sources = [x for x in dict.fromkeys((source, _repo_building(db, img.ref))) if x]
+        if b := next((found for x in sources if (found := _tag_build(db, *x, tag))), None):
+            b.pushed = [*(b.pushed or []), {"image": img.ref, "tag": tag, "held": b.reports_end and b.status != "success"}]
         released.append((img, tag))  # each job's auto-deploy rule decides which of these deploy
     return released
+
+
+def pushed_by(db: Session, ref: str, tag: str) -> tuple[m.Build | None, bool]:
+    """(the build that pushed this tag of an image, whether its deploy waits for that build)"""
+    b = db.scalar(select(m.Build).where(m.Build.pushed.contains([{"image": ref, "tag": tag}])).order_by(m.Build.updated_at.desc()).limit(1))
+    return b, bool(b) and any(x["held"] for x in b.pushed if (x["image"], x["tag"]) == (ref, tag))
 
 
 def package_push(payload: dict) -> tuple[str, str, str] | None:
@@ -460,6 +532,13 @@ def handle_package(db: Session, payload: dict) -> list[tuple[m.Image, str]]:
     repo, host = str(named.get("full_name") or "").lower(), _host({"repository": named})
     if not repo:
         return record_tag(db, images, tag)
+    url = _address({"repository": named}, repo)
+    learn_address(db, repo, url)
+    # Images are matched by path, so one of the same name in another registry would match too: link only the
+    # one in the Git server's own registry, or the only one there is.
+    own = [i for i in images if host and i.ref.split("/")[0] == host] or images
+    if url and len(own) == 1:
+        link_image(db, own[0].ref, url, settles=tag != "latest" and not is_test_tag(tag))
     if tag != "latest":
         _tag_build(db, repo, host, tag)  # the build of that repo running now pushed it, registered image or not
     return record_tag(db, [i for i in images if not _of_other_host(db, i.ref, repo, host)], tag, (repo, host))

@@ -30,7 +30,7 @@ from . import buildrepos, githooks
 from . import models as m
 from . import runner
 
-STARTING = "빌드가 완료되어 배포를 시작합니다."  # queued and running read as one step
+STARTING = "빌드가 완료되어 배포가 진행중이에요."  # queued and running read as one step
 WAIT_WINDOW = 600  # a successful build with nothing queued after this long deploys nothing
 RUN_DONE = {"ok": "ok", "bad": "failed", "cancel": "cancelled", "rejected": "rejected"}
 
@@ -39,9 +39,13 @@ def _deploys_automatically(job: m.Job, b: m.Build) -> bool:
     """Would this build's success start the job (integrations.auto_deploy / auto_deploy_build)?"""
     if not job.hook or githooks.is_test_tag(b.tag) or buildrepos.paused(job.build_repos):
         return False
-    fits = bool(b.tag) and githooks.tag_matches(job.hook_rule or "v", b.tag)
-    return any((r["on"] == "build" and buildrepos.follows(r, b.repo, b.host, b.branch) and (fits or not b.tag))
-               or (r["on"] == "tag" and buildrepos.names(r, b.repo, b.host) and fits) for r in job.build_repos or [])
+    def fits(tag: str) -> bool:
+        return githooks.tag_matches(job.hook_rule or "v", tag)
+
+    rows = [r for r in job.build_repos or [] if buildrepos.follows(r, b.repo, b.host, b.branch)]
+    if any(r["on"] == "build" for r in rows) and (not b.tag or fits(b.tag)):
+        return True
+    return any(r["on"] == "tag" and any(buildrepos.covers(r, x["image"]) and fits(x["tag"]) for x in b.pushed or []) for r in rows)
 
 
 def _find_build(db: Session, repo: str, host: str, sha: str | None, branch: str | None) -> m.Build | None:
@@ -115,7 +119,7 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
                     "sha": b.sha, "tag": b.tag, "url": b.url, "startedAt": b.started_at, "updatedAt": b.updated_at}
     label = f"빌드 #{b.run_number or b.run_id}"
     if b.active:
-        return done("building", "서버에 적용할 수 있게 빌드중이에요.", False)  # the step is in build.step
+        return done("building", "빌드중이에요.", False)  # the step is in build.step
     if b.status != "success":
         what = {"cancelled": "빌드가 취소되어", "skipped": "빌드를 건너뛰어서"}.get(b.status, "빌드에 실패해서")
         return done("build_failed", f"{what} 배포하지 않았어요.{f' {b.url} 에서 확인해보세요.' if b.url else ''}", True)
@@ -156,4 +160,4 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
             return done("superseded", f"{label} 대신 {what}이(가) 배포에 들어갔어요({by['job']} #{by['no']}). 배포 실패는 아니에요.", True)
         return done("partly_deployed", f"{label}의 일부만 배포됐어요. 나머지는 {what}(으)로 대체됐어요({by['job']} #{by['no']}).", True)
     where = ", ".join(x["url"] for x in out["links"])
-    return done("deployed", f"배포가 완료되었습니다.{f' {where} 에 접속해서 확인해보세요.' if where else ''}", True, True)
+    return done("deployed", f"배포가 완료되었어요.{f' 링크를 확인해보세요. {where}' if where else ''}", True, True)

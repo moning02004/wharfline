@@ -239,7 +239,7 @@ export interface BuildRepo {
   branch: string | null;
   /** Refs of the job's images it builds; empty: the whole job (nothing has a version to pick). */
   images: string[];
-  /** Deploy when a build succeeds, or when a tag of those images is pushed. */
+  /** "tag": what a build pushed deploys once it succeeds. "build": every successful build deploys (repos that only push :latest). */
   on: "build" | "tag";
   /** Someone has to say which images it builds; auto-deploy waits until then. */
   check: boolean;

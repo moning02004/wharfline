@@ -381,7 +381,9 @@ def test_a_push_goes_to_the_build_and_images_of_its_own_host(client, login, secr
     assert "tags" not in send_hook(client, secret, "package", pkg).json()  # the Gitea's image, not ghcr.io's
     pkg = _pkg("push-app", "v3", "acme/push")
     pkg["repository"]["html_url"] = "https://github.com/acme/push"
-    assert send_hook(client, secret, "package", pkg).json()["queued"] == ["host · push"]
+    assert send_hook(client, secret, "package", pkg).json()["queued"] == []  # its build still runs
+    out = send_hook(client, secret, "workflow_run", _on("github.com", "acme/push", 8601, "completed", "success"), provider="github")
+    assert out.json()["queued"] == ["host · push"]
     tags = {b["runId"]: (b["host"], b["tag"]) for b in client.get("/api/builds").json() if b["repo"] == "acme/push"}
     assert tags == {8601: ("github.com", "v3"), 8602: ("git.example", "v2")}
 
