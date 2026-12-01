@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import envhook, githooks
+from .. import deploystatus, envhook, githooks
 from .. import models as m
 from .. import runner
 from .. import store as s
@@ -34,20 +34,46 @@ def auto_deploy(db: Session, released: list[tuple[m.Image, str]]) -> list[str]:
     """
     queued: list[str] = []
     for img, tag in released:
+        build_id = db.scalar(select(m.Build.id).where(m.Build.repo == img.source_repo, m.Build.tag == tag)
+                             .order_by(m.Build.updated_at.desc()).limit(1)) if img.source_repo else None
         for job in db.scalars(select(m.Job).where(m.Job.hook.is_(True)).order_by(m.Job.ord)):
+            if job.build_repo:
+                continue  # it follows its build repo: the build's success deploys it (auto_deploy_build)
             extra = next((x for x in job.extra_images or [] if x["ref"] == img.ref), None)
             if job.image != img.ref and not extra:
                 continue
             if not githooks.tag_matches(job.hook_rule or "v", tag):
                 continue  # not a tag this job deploys automatically
             if job.image == img.ref:
-                runner.queue_auto(job.id, tag, {})
+                runner.queue_auto(job.id, tag, {}, build_id)
             else:
                 # A named image gets the new tag; a watched-only one (written tag in the file) just redeploys.
-                runner.queue_auto(job.id, None, {extra["var"]: tag} if extra["var"] else {})
+                runner.queue_auto(job.id, None, {extra["var"]: tag} if extra["var"] else {}, build_id)
             if job.name not in queued:
                 queued.append(job.name)
                 s.log_act(db, "자동 배포 예약", f"{job.name} · {img.ref}:{tag}")
+    return queued
+
+
+def auto_deploy_build(db: Session, b: m.Build) -> list[str]:
+    """A build just succeeded: deploy the jobs that follow its repo (and branch) with auto-deploy on.
+
+    The tag the build pushed goes to the job's main image when it fits the job's rule; a build with no tag
+    known (e.g. it pushed only :latest) redeploys the job's default tag. A test build never deploys.
+    """
+    queued: list[str] = []
+    if b.status != "success" or githooks.is_test_tag(b.tag):
+        return queued
+    for job in githooks.jobs_following(db, b):
+        if not job.hook:
+            continue
+        if b.tag and not githooks.tag_matches(job.hook_rule or "v", b.tag):
+            s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {b.repo} #{b.run_number or b.run_id} 태그 {b.tag}가 규칙에 안 맞아요", "warn")
+            continue
+        tag = b.tag or (job.default_tag if job.image else None)
+        runner.queue_auto(job.id, tag, {}, b.id, f"빌드 성공 #{b.run_number or b.run_id}")
+        queued.append(job.name)
+        s.log_act(db, "자동 배포 예약", f"{job.name} · {b.repo} #{b.run_number or b.run_id}{f' → {tag}' if tag else ''}")
     return queued
 
 
@@ -74,8 +100,15 @@ def process(db: Session, provider: str, event: str, payload: dict) -> dict:
         return {"ignored": event}
     db.commit()
     out: dict = {"build": build.id if build else None}
+    queued: list[str] = []
     if released:
-        out |= {"tags": [f"{i.ref}:{t}" for i, t in released], "queued": auto_deploy(db, released)}
+        out["tags"] = [f"{i.ref}:{t}" for i, t in released]
+        queued += auto_deploy(db, released)
+    if build is not None and getattr(build, "finished_now", False):
+        queued += [n for n in auto_deploy_build(db, build) if n not in queued]
+    if released or queued:
+        out["queued"] = queued
+        db.commit()
     return out
 
 
@@ -123,6 +156,48 @@ async def env_hook(request: Request, db: Session = Depends(get_db)):
     except envhook.Rejected as e:
         raise HTTPException(e.status, e.detail) from e
     return {"ok": True, **envhook.save(db, envhook.env_name(repo), vars_, login, text)}
+
+
+STATUS_WAIT_MAX = 55  # seconds a status call may hold the line (below common 60 s proxy timeouts)
+
+
+@hooks.get("/status")
+async def status_hook(request: Request, repo: str, sha: str | None = None, branch: str | None = None, wait: int = 0):
+    """Is my push built and deployed yet? (deploystatus.py) — signed in with the caller's Gitea login, like /env.
+
+    `sha` picks the commit (a short SHA works), else `branch`'s newest build, else the repo's newest.
+    `wait` (seconds, up to 55) holds the answer until the state changes or the wait ends, so a loop needs few calls.
+    """
+    repo = repo.strip().removesuffix(".git")
+    if not envhook.REPO_RE.match(repo):
+        raise HTTPException(400, "repo 는 owner/name 형식으로 보내 주세요.")
+    if sha is not None and not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha.strip()):
+        raise HTTPException(400, "sha 는 커밋 해시(앞 4자 이상)로 보내 주세요.")
+    auth = request.headers.get("authorization", "")
+    if not auth:
+        raise HTTPException(401, "Gitea 로그인 정보(Authorization 헤더)가 필요해요.")
+    base = envhook.gitea_url()
+    if not base:
+        raise HTTPException(503, "이 Wharfline 에는 WHARFLINE_GITEA_URL 이 설정되지 않았어요.")
+    try:
+        await asyncio.to_thread(envhook.check_access, base, auth, repo)
+    except envhook.Rejected as e:
+        raise HTTPException(e.status, e.detail) from e
+
+    def read() -> dict:
+        with SessionLocal() as db:
+            return deploystatus.commit_status(db, repo, sha, branch)
+
+    out = await asyncio.to_thread(read)
+    until = time.monotonic() + max(0, min(wait, STATUS_WAIT_MAX))
+    while not out["done"] and time.monotonic() < until:
+        await asyncio.sleep(min(3, max(0.05, until - time.monotonic())))
+        nxt = await asyncio.to_thread(read)
+        changed = (nxt["state"], nxt["build"] and nxt["build"]["step"]) != (out["state"], out["build"] and out["build"]["step"])
+        out = nxt
+        if changed:
+            break
+    return out
 
 
 # ---------- settings ----------

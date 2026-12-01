@@ -138,6 +138,32 @@ function BuildLine({ job }: { job: Job }) {
   );
 }
 
+/** The job's web links (작업 편집 → 링크): open in a new tab without opening the job. */
+export function JobLinks({ job, className }: { job: Job; className?: string }) {
+  const links = job.links ?? [];
+  if (!links.length) return null;
+  return (
+    <span className={cx("flex flex-wrap gap-x-2.5 gap-y-0.5", className)} onClick={(e) => e.stopPropagation()}>
+      {links.map((l) => (
+        <a
+          key={l.url}
+          href={l.url}
+          target="_blank"
+          rel="noreferrer noopener"
+          title={l.url}
+          className="inline-flex items-center gap-1 max-w-[220px] text-[12px] text-accent hover:underline"
+        >
+          <Icon name="external" className="size-3 flex-none" />
+          <span className="truncate">{l.name}</span>
+        </a>
+      ))}
+    </span>
+  );
+}
+
+/** Where the job's builds come from, for titles and the job page. */
+const buildSource = (j: Job) => (j.buildRepo ? `${j.buildRepo}${j.buildBranch ? ` (${j.buildBranch})` : ""}` : null);
+
 /** 권한 column: both switches always shown, colored when on and faded when off, so rows line up. */
 function JobFlags({ job: j }: { job: Job }) {
   const flags: { on: boolean; tone: "warn" | "accent"; icon: IconName; label: string; title: string }[] = [
@@ -147,7 +173,7 @@ function JobFlags({ job: j }: { job: Job }) {
       tone: "accent",
       icon: "refresh",
       label: "자동 배포",
-      title: j.hook ? `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})` : "자동 배포 꺼짐 · 직접 실행만",
+      title: !j.hook ? "자동 배포 꺼짐 · 직접 실행만" : j.buildRepo ? `${buildSource(j)}의 빌드가 성공하면 배포` : `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})`,
     },
   ];
   return (
@@ -384,6 +410,7 @@ export function Jobs() {
                         {j.name}
                       </Link>
                       <Byline label="생성자" name={j.createdByName} />
+                      <JobLinks job={j} className="mt-1" />
                     </div>
                     <DeployState status={j.last.status} />
                   </div>
@@ -439,6 +466,7 @@ export function Jobs() {
                         {j.name}
                       </Link>
                       <Byline label="생성자" name={j.createdByName} />
+                      <JobLinks job={j} className="mt-1" />
                     </td>
                     <td>
                       <JobFlags job={j} />
@@ -502,6 +530,19 @@ export function JobDetail() {
           </span>
         }
       >
+        {(j.links ?? []).slice(0, 3).map((l) => (
+          <a
+            key={l.url}
+            href={l.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            title={l.url}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-line text-[13px] font-medium text-fg hover:bg-hover max-w-[220px]"
+          >
+            <Icon name="external" className="size-3.5 flex-none text-muted" />
+            <span className="truncate">{l.name}</span>
+          </a>
+        ))}
         {runButton(j)}
         {j.canEdit && (
           <Button size="sm" icon="edit" onClick={() => edit(j)}>
@@ -565,7 +606,18 @@ export function JobDetail() {
                 ],
                 ["지금 버전", <span className="font-mono text-[12.5px]">{j.tagNow || "-"}</span>],
                 ["생성자", j.createdByName ?? <span className="text-muted">기록 없음</span>],
-                ["자동 배포", j.hook ? `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})` : <span className="text-muted">수동 실행만</span>],
+                [
+                  "자동 배포",
+                  !j.hook ? (
+                    <span className="text-muted">수동 실행만</span>
+                  ) : j.buildRepo ? (
+                    "빌드가 성공하면 바로 배포"
+                  ) : (
+                    `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})`
+                  ),
+                ],
+                ["빌드 레포", buildSource(j) ? <span className="font-mono text-[12.5px]">{buildSource(j)}</span> : <span className="text-muted">없음 · 이미지의 빌드 레포를 따라가요</span>],
+                ["링크", j.links?.length ? <JobLinks job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
                 ["안전장치", [j.protected && "운영 보호", j.lock && "동시 실행 잠금", j.rollback && "실패 시 되돌리기"].filter(Boolean).join(" · ") || "없음"],
                 [
                   "권한",
@@ -651,10 +703,10 @@ function ImageBuilds({ job }: { job: Job }) {
   if (!data?.length) return null;
   const cur = data.find((im) => im.ref === pick) ?? data[0];
   const builds = [...cur.builds].sort((a, b) => Number(b.active) - Number(a.active) || b.startedAt - a.startedAt);
-  const name = (im: JobImage) => (im.var ? im.var.toLowerCase() : im.ref.slice(im.ref.lastIndexOf("/") + 1));
+  const name = (im: JobImage) => (im.repo ? `빌드 레포 · ${im.ref}${im.branch ? ` (${im.branch})` : ""}` : im.var ? im.var.toLowerCase() : im.ref.slice(im.ref.lastIndexOf("/") + 1));
   return (
     <Card>
-      <CardHeader title="이미지 빌드" />
+      <CardHeader title="이미지 빌드" sub={job.buildRepo ? "빌드 레포의 빌드는 이미지 연결 없이도 모여요" : undefined} />
       <div role="tablist" aria-label="이미지" className="flex flex-wrap gap-1.5 px-5 pt-3 pb-3 border-b border-line">
         {data.map((im) => (
           <button

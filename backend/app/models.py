@@ -349,6 +349,11 @@ class Job(Base):
     compose: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # The server account the job's commands and files run as (scripts, compose, playbooks). None: the inventory's user.
     run_user: Mapped[str | None] = mapped_column(String(32))
+    # Build webhook: CI runs of this Git repo (owner/name) show on the job, and with auto-deploy on a successful
+    # one deploys it. build_branch limits it to one branch (None: any).
+    build_repo: Mapped[str | None] = mapped_column(String(255), index=True)
+    build_branch: Mapped[str | None] = mapped_column(String(255))
+    links: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)  # web links of the deployed service: [{name, url}]
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
     def to_dict(self) -> dict[str, Any]:
@@ -371,6 +376,8 @@ class Job(Base):
                 "hook": self.hook, "protected": self.protected, "lock": self.lock, "rollback": self.rollback,
                 "last": {"status": self.last_status, "time": self.last_time, "duration": self.last_duration, "at": self.last_at},
                 "runUser": self.run_user,
+                "buildRepo": self.build_repo, "buildBranch": self.build_branch,
+                "links": [dict(x) for x in self.links or []],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
                 "createdBy": self.created_by}
@@ -411,11 +418,13 @@ class Run(Base):
     files_ver: Mapped[int | None] = mapped_column(Integer)  # file bundle version this run deployed
     decided_by: Mapped[str | None] = mapped_column(String(255))  # member email of who approved or rejected
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    build_id: Mapped[int | None] = mapped_column(Integer, index=True)  # the CI build whose success started this auto-deploy
 
     def to_dict(self) -> dict[str, Any]:
         d = {"no": self.no, "job": self.job, "jobId": self.job_id, "target": self.target, "tag": self.tag,
              "status": self.status, "by": self.by, "trigger": self.trigger, "time": self.time, "at": self.started_at, "duration": self.duration,
              "requestedBy": self.requested_by, "decidedBy": self.decided_by, "extraTags": self.extra_tags or {}, "filesVer": self.files_ver,
+             "buildId": self.build_id,
              "decidedAt": self.decided_at.isoformat() if self.decided_at else None}
         if self.steps:
             d["steps"] = self.steps

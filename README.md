@@ -129,6 +129,21 @@ Gitea(Forgejo), GitHub, GitLab의 CI가 이미지를 빌드하는 동안 배포 
 | GitLab | Settings → Webhooks → Add new webhook | Secret token | Pipeline events, Job events |
 
 3. 이미지 표에서 이미지마다 **빌드 레포**(`owner/name`, GitLab 하위 그룹은 `group/sub/name`)를 연결해요.
+   또는 **작업 편집 → 설정 → 빌드 레포**에서 작업마다 레포(필요하면 브랜치도)를 정해요. 그러면 이미지 연결 없이 그 레포의 빌드가 작업에 보이고, 자동 배포가 켜져 있으면 **빌드가 성공했을 때** 배포해요. 빌드가 올린 태그를 알면 작업의 태그 규칙에 맞을 때 그 태그로, 모르면(예: `latest`만 푸시) 작업의 기본 태그로 배포해요. 이런 작업은 태그 푸시만으로는 배포하지 않아요(두 번 배포하지 않게).
+
+### 배포 확인 (`GET /api/hooks/status`)
+
+push 한 커밋이 빌드되고 배포됐는지 물어보는 주소예요. 로컬에서 Claude 앱으로 개발하는 사람이 push 한 뒤 "배포 끝났어?"를 확인하는 데 써요. 웹훅 화면의 **배포 확인 주소** 카드에 CLAUDE.md 에 넣을 안내가 있어요.
+
+```
+GET /api/hooks/status?repo=ermore-org/ergo-ifdo&sha=<커밋>&wait=55
+Authorization: <Gitea 로그인: .env 업로드와 같아요>
+```
+
+- 인증은 `.env 업로드`처럼 Gitea 로그인으로 해요. 그 저장소를 **볼 수만 있으면** 돼요(push 권한은 필요 없어요).
+- `sha`(앞 4자 이상)가 없으면 `branch`의 최근 빌드, 그것도 없으면 저장소의 최근 빌드를 봐요. `wait`(최대 55초)를 주면 상태가 바뀔 때까지 기다렸다 답해요.
+- `state`: `no_build` → `building` → `waiting_deploy` / `waiting_approval` → `deploying` → `deployed`. 실패는 `build_failed`, `deploy_failed`, 자동 배포할 작업이 없으면 `no_deploy`. `done`이 true 면 더 바뀌지 않아요. `ok`는 배포까지 성공했는지예요.
+- `links`에는 작업 편집 → **링크**에 넣은 주소(배포한 작업의 것)가 와요. `deploys`에는 그 빌드가 시작한 실행(작업, 번호, 상태, 태그)이 와요.
 
 - 보낸 곳은 헤더로 알아봐요(`X-Gitea-Event`, `X-GitHub-Event`, `X-Gitlab-Event`). Gitea·GitHub는 HMAC-SHA256 서명(`X-Gitea-Signature`, `X-Hub-Signature-256`), GitLab은 `X-Gitlab-Token`이 맞아야만 받아요. 비밀값이 없으면 503, 틀리면 401이에요.
 - GitLab은 이미지 푸시 알림이 없어서 파이프라인 성공으로 새 태그를 알아요. Git 태그 파이프라인은 그 태그, 기본 브랜치는 커밋 SHA 앞 8자리(`CI_COMMIT_SHORT_SHA`)예요. 레포의 `.gitlab-ci.yml`과 같은 규칙이에요.

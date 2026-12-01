@@ -208,6 +208,9 @@ def apply_run(db: Session, info: RunInfo) -> m.Build:
     b.url = info.url or b.url
     b.status = info.status
     b.updated_at = time.time()
+    # Not stored: set while handling this event, so a job following the repo deploys once per finished build
+    # (a redelivered "completed" finds the build already done).
+    b.finished_now = was_active and not b.active
     if not b.active:
         b.step = None
     elif info.step:
@@ -280,6 +283,8 @@ def handle_gitlab_pipeline(db: Session, payload: dict) -> tuple[m.Build | None, 
         tag = str(attrs["sha"])[:8]  # CI_COMMIT_SHORT_SHA
     else:
         return b, []  # other branches only check that the image builds
+    if tag != "latest" and not b.tag:
+        b.tag = tag  # jobs following this repo deploy it even when no image is linked to the repo
     images = {i.ref: i for i in [*db.scalars(select(m.Image).where(m.Image.source_repo == repo)), *images_for_path(db, repo)]}
     return b, record_tag(db, list(images.values()), tag)
 
@@ -371,21 +376,28 @@ def handle_package(db: Session, payload: dict) -> list[tuple[m.Image, str]]:
             if not img.source_repo:
                 img.source_repo = repo
                 s.log_act(db, "빌드 레포 자동 연결", f"{img.ref} ← {repo}")
+        # The build of that repo running now pushed it, linked image or not (a job may follow the repo itself).
+        if tag != "latest" and (recent := _recent_build(db, repo)):
+            recent.tag = tag
     return record_tag(db, images, tag)
 
 
 # ---------- reading builds ----------
 
-def current_build(db: Session, image_ref: str, scope: set[str] | None = None) -> dict[str, Any] | None:
-    """The build of an image's repo that matters now: the newest started of those running (with `activeCount`, how many run),
+def _of_repo(repo: str, branch: str | None = None):
+    q = select(m.Build).where(m.Build.repo == repo)
+    return q.where(m.Build.branch == branch) if branch else q
+
+
+def current_repo_build(db: Session, repo: str | None, scope: set[str] | None = None, branch: str | None = None) -> dict[str, Any] | None:
+    """The build of a repo that matters now: the newest started of those running (with `activeCount`, how many run),
     else the newest started of all. An older build finishing while a newer one runs doesn't take its place.
 
-    `scope` limits which build repos may be shown (None = all).
+    `scope` limits which build repos may be shown (None = all); `branch` keeps one branch's builds.
     """
-    img = db.get(m.Image, image_ref)
-    if not img or not img.source_repo or not s.repo_allowed(scope, img.source_repo):
+    if not repo or not s.repo_allowed(scope, repo):
         return None
-    of_repo = select(m.Build).where(m.Build.repo == img.source_repo)
+    of_repo = _of_repo(repo, branch)
     running = db.scalars(of_repo.where(m.Build.status.in_(("queued", "in_progress"))).order_by(m.Build.started_at.desc(), m.Build.id.desc())).all()
     if running:
         return running[0].to_dict() | {"activeCount": len(running)}
@@ -393,9 +405,14 @@ def current_build(db: Session, image_ref: str, scope: set[str] | None = None) ->
     return b.to_dict() | {"activeCount": 0} if b else None
 
 
-def build_for_image(db: Session, image_ref: str, scope: set[str] | None = None) -> dict[str, Any] | None:
-    """The build worth showing next to a job: running now, succeeded in the last 15 minutes, or failed in the last day."""
-    b = current_build(db, image_ref, scope)
+def current_build(db: Session, image_ref: str, scope: set[str] | None = None) -> dict[str, Any] | None:
+    """current_repo_build of the repo that builds an image."""
+    img = db.get(m.Image, image_ref)
+    return current_repo_build(db, img.source_repo if img else None, scope)
+
+
+def worth_showing(b: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A build worth showing next to a job: running now, succeeded in the last 15 minutes, or failed in the last day."""
     if not b:
         return None
     age = time.time() - b["updatedAt"]
@@ -404,11 +421,32 @@ def build_for_image(db: Session, image_ref: str, scope: set[str] | None = None) 
     return None
 
 
+def build_for_image(db: Session, image_ref: str, scope: set[str] | None = None) -> dict[str, Any] | None:
+    return worth_showing(current_build(db, image_ref, scope))
+
+
+def build_for_job(db: Session, job: m.Job, scope: set[str] | None = None) -> dict[str, Any] | None:
+    """The job's own build repo when it follows one, else its main image's build repo."""
+    if job.build_repo:
+        return worth_showing(current_repo_build(db, job.build_repo, scope, job.build_branch))
+    return build_for_image(db, job.image, scope) if job.image else None
+
+
+def repo_builds(db: Session, repo: str | None, limit: int = 5, scope: set[str] | None = None, branch: str | None = None) -> list[dict[str, Any]]:
+    if not repo or not s.repo_allowed(scope, repo):
+        return []
+    return [b.to_dict() for b in db.scalars(_of_repo(repo, branch).order_by(m.Build.updated_at.desc()).limit(limit))]
+
+
 def builds_for_image(db: Session, image_ref: str, limit: int = 5, scope: set[str] | None = None) -> list[dict[str, Any]]:
     img = db.get(m.Image, image_ref)
-    if not img or not img.source_repo or not s.repo_allowed(scope, img.source_repo):
-        return []
-    return [b.to_dict() for b in db.scalars(select(m.Build).where(m.Build.repo == img.source_repo).order_by(m.Build.updated_at.desc()).limit(limit))]
+    return repo_builds(db, img.source_repo if img else None, limit, scope)
+
+
+def jobs_following(db: Session, b: m.Build) -> list[m.Job]:
+    """Jobs whose build repo is this build's repo (and branch, when they name one)."""
+    jobs = db.scalars(select(m.Job).where(m.Job.build_repo == b.repo).order_by(m.Job.ord))
+    return [j for j in jobs if not j.build_branch or j.build_branch == b.branch]
 
 
 def build_for_tag(db: Session, image_ref: str, tag: str, scope: set[str] | None = None) -> m.Build | None:

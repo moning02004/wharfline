@@ -155,6 +155,12 @@ export interface Job {
   hook: boolean;
   /** Which new tags auto-deploy: "v" | "date" | "any" | "re:<regex>". */
   hookRule: string;
+  /** Git repo (owner/name) whose builds show on the job; with auto-deploy on, a successful one deploys it. */
+  buildRepo?: string | null;
+  /** Only this branch's builds; null: any. */
+  buildBranch?: string | null;
+  /** Web links of the deployed service. */
+  links?: JobLink[];
   protected: boolean;
   lock: boolean;
   rollback: boolean;
@@ -207,9 +213,17 @@ export interface Build {
   activeCount?: number; // how many builds of the repo run now (the one shown is the newest started)
 }
 
-/** GET /api/jobs/{id}/images: an image the job follows, with the tags collected and its recent builds. */
+export interface JobLink {
+  name: string;
+  url: string;
+}
+
+/** GET /api/jobs/{id}/images: an image the job follows, with the tags collected and its recent builds.
+ *  With `repo`, the job's own build repo instead (ref is owner/name). */
 export interface JobImage {
   ref: string;
+  repo?: boolean;
+  branch?: string | null;
   var: string; // "" = the main image (IMAGE_TAG)
   tagNow: string;
   literal: string | null; // a tag written in the file: watched, never picked
@@ -248,6 +262,8 @@ export interface Run {
   extraTags?: Record<string, string>;
   /** Version of the job files this run deployed. */
   filesVer?: number | null;
+  /** The CI build whose success started this auto-deploy. */
+  buildId?: number | null;
   by: string;
   trigger: string;
   time: string;

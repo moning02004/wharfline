@@ -123,7 +123,77 @@ export function Webhooks() {
     <>
       <PageHeader title="웹훅" desc="CI 빌드와 새 이미지 알림을 받아요." />
       <GitCard settings={git} provider={provider} onProvider={setProvider} />
+      <StatusCheckCard />
     </>
+  );
+}
+
+/** GET /api/hooks/status: someone who pushed asks whether it is built and deployed yet (often from a local Claude app). */
+function StatusCheckCard() {
+  const { toast } = useApp();
+  const base = `${window.location.origin}/api/hooks/status`;
+  const script = [
+    "# 이 프로젝트 폴더에서 실행해요. git 에 저장된 Gitea 로그인을 그대로 써요.",
+    'REMOTE=$(git remote get-url origin)',
+    'HOST=$(echo "$REMOTE" | sed -E \'s#^(https?://|ssh://)?([^@/]*@)?([^/:]+).*#\\3#\')',
+    'REPO=$(echo "$REMOTE" | sed -E \'s#^(https?://|ssh://)?([^@/]*@)?[^/:]+(:[0-9]+)?[:/]##; s#\\.git$##\')',
+    'AUTH=$(printf "protocol=https\\nhost=%s\\n\\n" "$HOST" | GIT_TERMINAL_PROMPT=0 git credential fill | awk -F= \'/^username=/{u=$2} /^password=/{p=$2} END{printf "%s:%s", u, p}\' | base64 | tr -d "\\n")',
+    `curl -s -H "Authorization: Basic $AUTH" "${base}?repo=$REPO&sha=$(git rev-parse HEAD)&wait=55"`,
+  ].join("\n");
+  const prompt = [
+    "push 한 뒤에는 배포가 끝났는지 확인해 줘.",
+    "아래 명령을 이 프로젝트 폴더에서 실행하고, 결과 JSON 의 done 이 true 가 될 때까지 다시 실행해(한 번에 최대 55초 기다려요).",
+    "끝나면 message 를 알려 주고, ok 가 true 면 links 의 주소를 열어 볼 수 있게 보여 줘. ok 가 false 면 build.url 이나 실패한 배포 번호를 알려 줘.",
+    "",
+    "```sh",
+    script,
+    "```",
+  ].join("\n");
+  return (
+    <Card>
+      <CardHeader title="배포 확인 주소" sub="push 한 커밋이 빌드되고 배포됐는지 알려 줘요" />
+      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-2 gap-x-8 gap-y-5 p-4">
+        <div className="flex flex-col gap-3.5 min-w-0">
+          <Field label="주소" hint="Wharfline 계정은 필요 없어요. .env 업로드처럼 Gitea 로그인(Authorization 헤더)으로 확인하고, 그 저장소를 볼 수 있으면 돼요.">
+            <div className="flex gap-1.5">
+              <Input mono readOnly value={`${base}?repo=owner/name&sha=<커밋>&wait=55`} aria-label="배포 확인 주소" />
+              <Button icon="copy" onClick={() => copyText(base, toast)}>
+                복사
+              </Button>
+            </div>
+          </Field>
+          <ul className="m-0 pl-5 flex flex-col gap-1.5 text-[12.5px] text-muted marker:text-faint">
+            <li>
+              <Mono>sha</Mono>는 커밋(앞 7자도 돼요), 없으면 <Mono>branch</Mono>의 최근 빌드, 둘 다 없으면 저장소의 최근 빌드를 봐요.
+            </li>
+            <li>
+              <Mono>wait</Mono>(초, 최대 55)를 주면 상태가 바뀔 때까지 기다렸다가 답해요.
+            </li>
+            <li>
+              <Mono>state</Mono>: 빌드 소식 없음 <Mono>no_build</Mono> → 빌드 중 <Mono>building</Mono> → 배포 대기 <Mono>waiting_deploy</Mono> ·
+              승인 대기 <Mono>waiting_approval</Mono> → 배포 중 <Mono>deploying</Mono> → 끝 <Mono>deployed</Mono>. 실패면{" "}
+              <Mono>build_failed</Mono>·<Mono>deploy_failed</Mono>, 자동 배포할 작업이 없으면 <Mono>no_deploy</Mono>.
+            </li>
+            <li>
+              배포가 끝나면 그 작업의 <B>링크</B>(작업 편집 → 링크)를 <Mono>links</Mono>로 돌려줘요.
+            </li>
+          </ul>
+        </div>
+        <Field
+          label="Claude 앱에 붙여 넣을 안내"
+          hint="프로젝트의 CLAUDE.md 에 넣어 두면 push 할 때마다 배포가 끝났는지 확인하고 링크를 알려 줘요."
+          right={
+            <Button size="sm" icon="copy" onClick={() => copyText(prompt, toast)}>
+              복사
+            </Button>
+          }
+        >
+          <pre className="m-0 max-h-[260px] overflow-auto scroll-soft rounded-md border border-line bg-surface-2 px-3 py-2.5 text-[11.5px] leading-[1.55] font-mono whitespace-pre-wrap break-all">
+            {prompt}
+          </pre>
+        </Field>
+      </div>
+    </Card>
   );
 }
 
@@ -417,7 +487,8 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
             ))}
             <li>
               <B>빌드 레포</B>는 첫 이미지 푸시 때 저절로 연결돼요. 바꾸려면 이미지 레지스트리의 ⋮ 메뉴에서 해요. 자동 배포가 켜진 작업은{" "}
-              <Mono>v</Mono>로 시작하는 새 태그가 올라오면 바로 배포돼요.
+              <Mono>v</Mono>로 시작하는 새 태그가 올라오면 바로 배포돼요. 작업 편집 → 설정에서 작업마다 <B>빌드 레포</B>를 정하면 이미지 연결 없이
+              그 레포의 빌드가 작업에 보이고, 빌드가 성공하면 배포돼요.
             </li>
             <li className="text-faint">
               {name} 서버가 이 주소로 접속할 수 있어야 해요(localhost는 안 돼요).{" "}

@@ -403,7 +403,8 @@ def mark_job(db: Session, job_id: str, status: str) -> None:
 
 
 def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str,
-               status: str = "run", requested_by: str | None = None, extra_tags: dict[str, str] | None = None) -> m.Run:
+               status: str = "run", requested_by: str | None = None, extra_tags: dict[str, str] | None = None,
+               build_id: int | None = None) -> m.Run:
     """Add the run row (not committed). Tags are pinned now, so an approval later deploys what was asked for."""
     no = db.scalar(select(m.run_no_seq.next_value()))
     tag = s.resolve_tag(s.image_of(db, job), requested_tag) if job.get("image") else "-"
@@ -413,7 +414,7 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
                   else [st["name"] for st in build_script(db, job, groups, no, tag, trigger)])
     rec = m.Run(no=no, job=job["name"], job_id=job["id"], target=s.target_label(groups, s.inv_of(db, job)), tag=tag,
                 status=status, by=s.actor_name(db), trigger=trigger, time="방금", started_at=time.time(), duration="-", steps=step_names,
-                requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"))
+                requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"), build_id=build_id)
     db.add(rec)
     mark_job(db, job["id"], status)
     db.flush()
@@ -487,12 +488,19 @@ AUTO_DELAY = float(os.environ.get("WHARFLINE_AUTO_DELAY", "20"))
 pending: dict[str, dict[str, Any]] = {}
 
 
-def queue_auto(job_id: str, main_tag: str | None, extra_tags: dict[str, str]) -> None:
-    """Add a pushed tag to the job's next auto-deploy, which starts after AUTO_DELAY and after any run playing now."""
-    p = pending.setdefault(job_id, {"tag": None, "extra": {}, "task": None})
+def queue_auto(job_id: str, main_tag: str | None, extra_tags: dict[str, str], build_id: int | None = None,
+               trigger: str = "새 이미지 push") -> None:
+    """Add a pushed tag to the job's next auto-deploy, which starts after AUTO_DELAY and after any run playing now.
+
+    `build_id`: the CI build this deploy comes from (the run keeps it, so /api/hooks/status can follow a commit).
+    """
+    p = pending.setdefault(job_id, {"tag": None, "extra": {}, "task": None, "build": None, "trigger": trigger})
     if main_tag:
         p["tag"] = main_tag
     p["extra"].update(extra_tags)
+    if build_id is not None:
+        p["build"] = build_id
+    p["trigger"] = trigger
     if p["task"] is None or p["task"].done():
         p["task"] = asyncio.get_running_loop().create_task(_auto_after(job_id))
 
@@ -517,10 +525,11 @@ async def _auto_after(job_id: str) -> None:
             s.log_act(db, "자동 배포 건너뜀", f"{job.name} · 레지스트리에 없는 태그: {', '.join(missing)}", "warn")
             db.commit()
             return
+        trigger = p.get("trigger") or "새 이미지 push"
         if job.protected:
-            request_approval(db, j, j["targets"], main, "새 이미지 push", None, extra_tags=p["extra"])
+            request_approval(db, j, j["targets"], main, trigger, None, extra_tags=p["extra"], build_id=p.get("build"))
         else:
-            start_run(db, j, j["targets"], main, "새 이미지 push", extra_tags=p["extra"])
+            start_run(db, j, j["targets"], main, trigger, extra_tags=p["extra"], build_id=p.get("build"))
 
 
 async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, extra: dict[str, str]) -> list[str]:
@@ -539,15 +548,16 @@ async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, ext
 
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,
-              extra_tags: dict[str, str] | None = None) -> dict:
-    rec = create_run(db, job, groups, requested_tag, trigger, requested_by=requested_by, extra_tags=extra_tags)
+              extra_tags: dict[str, str] | None = None, build_id: int | None = None) -> dict:
+    rec = create_run(db, job, groups, requested_tag, trigger, requested_by=requested_by, extra_tags=extra_tags, build_id=build_id)
     return launch(db, rec, job, groups, requested_tag)
 
 
 def request_approval(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None,
-                     extra_tags: dict[str, str] | None = None) -> dict:
+                     extra_tags: dict[str, str] | None = None, build_id: int | None = None) -> dict:
     """A protected job asked to run without the right to: a run waiting for an Owner/Admin. Commits."""
-    rec = create_run(db, job, groups, requested_tag, trigger, status="approval", requested_by=requested_by, extra_tags=extra_tags)
+    rec = create_run(db, job, groups, requested_tag, trigger, status="approval", requested_by=requested_by, extra_tags=extra_tags,
+                     build_id=build_id)
     s.log_act(db, "배포 승인 요청", f"{job['name']} #{rec.no} · {rec.tag}", "warn")
     db.commit()
     notify.notify_run(db, rec.no, "approval")

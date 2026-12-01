@@ -450,6 +450,10 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   };
   const [hook, setHook] = useState(job ? job.hook : false);
   const [hookRule, setHookRule] = useState(job?.hookRule ?? "v");
+  // The Git repo whose builds this job follows (owner/name), and optionally one branch of it.
+  const [buildRepo, setBuildRepo] = useState(job?.buildRepo ?? "");
+  const [buildBranch, setBuildBranch] = useState(job?.buildBranch ?? "");
+  const [links, setLinks] = useState<LinkDraft[]>(() => (job?.links ?? []).map((l) => ({ ...l, id: ++stepSeq })));
   const [prot, setProt] = useState(job ? job.protected : true);
   const [lock, setLock] = useState(job?.lock ?? true);
   const [rb, setRb] = useState(job?.rollback ?? true);
@@ -478,9 +482,9 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const asDeploy = (st: (typeof JOB_STEPS)[number]) => (st.id === "target" ? { ...st, label: "배포 파일" } : st);
   const flow =
     source === "script"
-      ? (["target", "script", "access"] as JobStepId[]).map((id) => asDeploy(JOB_STEPS.find((st) => st.id === id)!))
+      ? (["target", "script", "access", "links"] as JobStepId[]).map((id) => asDeploy(JOB_STEPS.find((st) => st.id === id)!))
       : scriptLike
-        ? JOB_STEPS.filter((st) => st.id === source || st.id === "target" || st.id === "access").map(asDeploy)
+        ? JOB_STEPS.filter((st) => st.id === source || st.id === "target" || st.id === "access" || st.id === "links").map(asDeploy)
         : JOB_STEPS.filter((st) => st.id !== "compose" && st.id !== "script" && (st.id !== "vars" || source === "git"));
   const step = flow[Math.min(cur, flow.length - 1)].id;
   const last = cur >= flow.length - 1;
@@ -697,6 +701,18 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
         if (seen.size > PLAY_VAR_MAX) return `변수는 일반과 비밀을 합쳐 ${PLAY_VAR_MAX}개까지예요.`;
         return "";
       }
+      case "access": {
+        const r = buildRepo.trim();
+        if (r && !/^[^/\s]+(\/[^/\s]+)+$/.test(repoPath(r))) return `빌드 레포 ${r}는 owner/name 형식으로 적어 주세요. 예: ermore-org/ergo-ifdo`;
+        if (buildBranch.trim() && !r) return "브랜치를 적었다면 빌드 레포도 적어 주세요.";
+        return "";
+      }
+      case "links": {
+        const used = links.filter((l) => l.url.trim() || l.name.trim());
+        if (used.length > 20) return "링크는 20개까지 넣을 수 있어요.";
+        const bad = used.find((l) => !linkUrl(l.url));
+        return bad ? `링크 ${bad.url || bad.name}의 주소를 확인해 주세요. 예: https://test.domain.com` : "";
+      }
       default:
         return "";
     }
@@ -796,6 +812,9 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     ...(copying ? { copySecretVarsFrom: source === "git" && copySecrets && secretVars === null ? job.id : null } : {}),
     hook,
     hookRule,
+    buildRepo: buildRepo.trim(),
+    buildBranch: buildRepo.trim() ? buildBranch.trim() : "",
+    links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     protected: prot,
     lock,
     rollback: rb,
@@ -1850,6 +1869,37 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                 )}
               </Field>
             </Field>
+            <Field
+              label={
+                <>
+                  빌드 레포 <span className="text-muted font-normal text-[12.5px]">선택</span>
+                </>
+              }
+              hint={
+                fixedSafety
+                  ? "빌드 레포는 Owner나 Admin만 바꿀 수 있어요."
+                  : "이 레포에서 빌드 웹훅이 오면 이 작업에 빌드 중·성공·실패가 보여요. 이미지에 빌드 레포를 연결하지 않아도 돼요. 자동 배포를 켜면 빌드가 성공했을 때 배포해요."
+              }
+            >
+              <div className="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2">
+                <Input
+                  mono
+                  aria-label="빌드 레포"
+                  placeholder="ermore-org/ergo-ifdo 또는 저장소 주소"
+                  disabled={fixedSafety}
+                  value={buildRepo}
+                  onChange={(e) => setBuildRepo(e.target.value)}
+                />
+                <Input
+                  mono
+                  aria-label="빌드 브랜치"
+                  placeholder="브랜치 (비우면 전부)"
+                  disabled={fixedSafety || !buildRepo.trim()}
+                  value={buildBranch}
+                  onChange={(e) => setBuildBranch(e.target.value)}
+                />
+              </div>
+            </Field>
             <Field label="안전장치">
               <TipSpot id="access.safety">
               <div className="flex flex-col rounded-lg border border-line divide-y divide-line">
@@ -1859,7 +1909,11 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     onChange={setHook}
                     disabled={fixedSafety}
                     title="자동 배포"
-                    desc="고른 규칙에 맞는 새 버전이 올라오면 바로 배포해요."
+                    desc={
+                      buildRepo.trim()
+                        ? `${repoPath(buildRepo.trim())}${buildBranch.trim() ? ` (${buildBranch.trim()})` : ""}의 빌드가 성공하면 배포해요. 빌드가 올린 태그가 있으면 규칙에 맞을 때만 그 태그로, 없으면 기본 태그로 배포해요.`
+                        : "고른 규칙에 맞는 새 버전이 올라오면 바로 배포해요."
+                    }
                   />
                   {hook && <HookRulePicker value={hookRule} onChange={setHookRule} disabled={fixedSafety} />}
                   {hook && scriptLike && trackedRow}
@@ -1878,6 +1932,20 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
               </TipSpot>
             </Field>
           </>
+        );
+
+      case "links":
+        return (
+          <Field
+            label={
+              <>
+                링크 <span className="text-muted font-normal text-[12.5px]">선택</span>
+              </>
+            }
+            hint="배포한 서비스의 주소예요. 작업 목록과 작업 화면에서 바로 열 수 있고, 배포 확인 주소(/api/hooks/status)도 배포가 끝나면 이 링크를 알려 줘요."
+          >
+            <LinkRows items={links} onChange={setLinks} />
+          </Field>
         );
 
       case "review": {
@@ -1925,7 +1993,16 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           ],
           ["env", "환경 변수", envSummary],
           ...(source === "git" ? ([["vars", "플레이북 변수", varsSummary]] as [JobStepId, string, React.ReactNode][]) : []),
-          ["access", "설정", `${editorsSummary} · ${safetySummary}`],
+          ["access", "설정", `${editorsSummary} · ${safetySummary}${buildRepo.trim() ? ` · 빌드 레포 ${repoPath(buildRepo.trim())}${buildBranch.trim() ? ` (${buildBranch.trim()})` : ""}` : ""}`],
+          [
+            "links",
+            "링크",
+            links.some((l) => l.url.trim()) ? (
+              <span className="font-mono text-[12.5px] break-all">{links.filter((l) => l.url.trim()).map((l) => linkUrl(l.url) ?? l.url).join(", ")}</span>
+            ) : (
+              <span className="text-faint">없음</span>
+            ),
+          ],
         ];
         return (
           <Field label="확인">
@@ -2479,6 +2556,71 @@ const HOOK_PRESETS: { value: string; label: string }[] = [
 ];
 
 /** Which new tags start an auto-deploy. "re:<regex>" must match the whole tag. */
+type LinkDraft = { id: number; name: string; url: string };
+
+/** An address as saved: https:// added when no scheme is written; null when it isn't an http(s) address. */
+export function linkUrl(text: string): string | null {
+  const t = text.trim();
+  if (!t || /\s/.test(t)) return null;
+  if (!t.includes("://") && /^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)/.test(t)) return null; // javascript:, mailto: …
+  const full = t.includes("://") ? t : `https://${t}`;
+  try {
+    const u = new URL(full);
+    return u.protocol === "http:" || u.protocol === "https:" ? full : null;
+  } catch {
+    return null;
+  }
+}
+
+/** owner/name of a pasted clone or web address (the server does the same). */
+function repoPath(text: string): string {
+  let r = text.trim();
+  if (r.includes("://") || r.includes("@")) {
+    const m = r.match(/^(?:[a-z]+:\/\/)?(?:[^@/\s]+@)?[^/:\s]+[:/](.+)$/);
+    if (m) r = m[1].split(/[?#]/)[0].replace(/\/(?:-|src|tree|blob|actions|pulls|issues|commit|commits)(?:\/.*)?$/, "");
+  }
+  return r.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "").toLowerCase();
+}
+
+/** Web links: name (optional, the host when empty) and address. */
+function LinkRows({ items, onChange }: { items: LinkDraft[]; onChange: (x: LinkDraft[]) => void }) {
+  const set = (id: number, patch: Partial<LinkDraft>) => onChange(items.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const cols = "grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] gap-2";
+  return (
+    <div className="flex flex-col gap-2">
+      {items.length > 0 && (
+        <div className={cx(cols, "text-[12px] font-medium text-muted")}>
+          <span>이름</span>
+          <span>주소</span>
+          <span className="w-[60px]" />
+        </div>
+      )}
+      {items.map((x) => {
+        const url = x.url.trim() ? linkUrl(x.url) : "";
+        return (
+          <div key={x.id} className={cx(cols, "items-center")}>
+            <Input aria-label="링크 이름" placeholder="비우면 호스트 이름" value={x.name} onChange={(e) => set(x.id, { name: e.target.value })} />
+            <Input mono aria-label="링크 주소" placeholder="https://test.domain.com" value={x.url} onChange={(e) => set(x.id, { url: e.target.value })} />
+            <span className="inline-flex w-[60px] justify-end">
+              {url ? (
+                <a href={url} target="_blank" rel="noreferrer noopener" aria-label="링크 열어 보기" title="새 탭에서 열기" className="inline-grid place-items-center size-7 rounded-md text-muted hover:bg-hover hover:text-fg">
+                  <Icon name="external" className="size-3.5" />
+                </a>
+              ) : null}
+              <Button size="sm" variant="ghost" iconOnly icon="trash" aria-label="링크 빼기" onClick={() => onChange(items.filter((y) => y.id !== x.id))} />
+            </span>
+          </div>
+        );
+      })}
+      <div>
+        <Button size="sm" icon="plus" onClick={() => onChange([...items, { id: ++stepSeq, name: "", url: "" }])}>
+          링크 더하기
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function HookRulePicker({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   const custom = value.startsWith("re:");
   return (
