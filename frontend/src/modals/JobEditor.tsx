@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { api, ApiError, errMsg, parseEnv } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { indentOnTab } from "../lib/indent";
-import type { BundleFile, EnvSet, EnvValues, Group, Inventory, Job, Key, Member, Repo } from "../lib/types";
+import type { BuildRepo, BundleFile, EnvSet, EnvValues, Group, Inventory, Job, Key, Member, Repo } from "../lib/types";
 import { EnvSource, type EnvMode } from "../components/EnvSource";
 import { openEnvWorkspace } from "./EnvWorkspace";
 import { GroupSelect } from "../components/GroupSelect";
@@ -65,8 +65,20 @@ interface ExtraDraft {
   var: string;
   /** The variable name follows the image name until it is typed in. */
   auto?: boolean;
-  /** Git repo whose CI builds the image (owner/name), for build status. */
-  repo?: string;
+}
+/** A build repo row: which of the job's images the repo builds. */
+interface BuildRepoDraft {
+  id: number;
+  url: string;
+  branch: string;
+  images: string[];
+  on: BuildRepo["on"];
+  check: boolean;
+}
+/** An image of the job. `version`: the variable its version comes from ("" = the main image); null when the file writes the tag. */
+interface ImageChoice {
+  ref: string;
+  version: string | null;
 }
 const VAR_RE = /^[A-Z][A-Z0-9_]{0,23}$/;
 /** Variables Wharfline sets itself, and common shell variables, never asked for in the env step. */
@@ -419,12 +431,11 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const [filesTouched, setFilesTouched] = useState(false);
   // Tracked images in one list. The row with an empty variable name is the main image ($IMAGE_TAG).
   const [tracks, setTracks] = useState<ExtraDraft[]>(() => [
-    ...(job?.image ? [{ id: ++stepSeq, image: jobImageText(job), var: "", repo: job.imageSourceRepo ?? "" }] : []),
+    ...(job?.image ? [{ id: ++stepSeq, image: jobImageText(job), var: "" }] : []),
     ...(job?.extraImages ?? []).map((x) => ({
       id: ++stepSeq,
       image: x.defaultTag && x.defaultTag !== "latest" ? `${x.ref}:${x.defaultTag}` : x.ref,
       var: x.var,
-      repo: x.sourceRepo ?? "",
     })),
   ]);
   const image = tracks.find((t) => t.var === "")?.image ?? "";
@@ -450,9 +461,10 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   };
   const [hook, setHook] = useState(job ? job.hook : false);
   const [hookRule, setHookRule] = useState(job?.hookRule ?? "v");
-  // The Git repo whose builds this job follows (owner/name), and optionally one branch of it.
-  const [buildRepo, setBuildRepo] = useState(job?.buildRepo ?? "");
-  const [buildBranch, setBuildBranch] = useState(job?.buildBranch ?? "");
+  // The Git repos that build this job's images. A row saved without an address shows its owner/name.
+  const [buildRepos, setBuildRepos] = useState<BuildRepoDraft[]>(() =>
+    (job?.buildRepos ?? []).map((r) => ({ id: ++stepSeq, url: r.url || r.repo, branch: r.branch ?? "", images: r.images, on: r.on, check: r.check })),
+  );
   const [links, setLinks] = useState<LinkDraft[]>(() => (job?.links ?? []).map((l) => ({ ...l, id: ++stepSeq })));
   const [prot, setProt] = useState(job ? job.protected : true);
   const [lock, setLock] = useState(job?.lock ?? true);
@@ -545,6 +557,22 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
 
   // `image:` lines in the job's files: variables can be tracked; a fixed tag can be turned into a variable.
   const fileImages = scriptLike ? findFileImages(files) : [];
+  const imageChoices = ((): ImageChoice[] => {
+    const out: ImageChoice[] = [];
+    const add = (text: string, version: string | null) => {
+      const p = parseImage(text);
+      if (!text.trim() || "error" in p || (version === "" && out.some((x) => x.version === ""))) return;
+      if (!out.some((x) => x.ref === p.ref && x.version === version)) out.push({ ref: p.ref, version });
+    };
+    if (!scriptLike) tracks.forEach((t) => add(t.image, t.var));
+    else if (files.some((f) => f.content === undefined)) {
+      // The saved files' contents aren't loaded yet: the images the job has now.
+      if (job?.image) add(job.image, "");
+      (job?.extraImages ?? []).forEach((x) => add(x.ref, x.var || null));
+    } else fileImages.forEach((fi) => add(fi.ref, fi.fixed ? null : fi.var));
+    return out;
+  })();
+  const usedRepos = buildRepos.filter((r) => r.url.trim() || r.branch.trim() || r.images.length);
 
   /* ---------- Compose app ---------- */
 
@@ -669,7 +697,6 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           if (!x.image.trim() || "error" in p) return `이미지 ${x.image || "(빈 칸)"}를 확인해 주세요.`;
           if (x.var && !VAR_RE.test(x.var)) return `변수 이름 "${x.var}"은(는) 영문 대문자, 숫자, _로 적어 주세요. 예: BACKEND`;
           if (seen.has(x.var)) return x.var ? `변수 이름 ${x.var}이(가) 두 번 쓰였어요.` : "변수 이름을 비운 이미지는 하나만 둘 수 있어요.";
-          if (x.repo?.trim() && !/^[^/\s]+(\/[^/\s]+)+$/.test(x.repo.trim())) return `빌드 레포 ${x.repo}는 owner/name 형식으로 적어 주세요. 예: moning02004/wharfline`;
           seen.add(x.var);
         }
         return "";
@@ -702,9 +729,14 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
         return "";
       }
       case "access": {
-        const r = buildRepo.trim();
-        if (r && !/^[^/\s]+(\/[^/\s]+)+$/.test(repoPath(r))) return `빌드 레포 ${r}는 owner/name 형식으로 적어 주세요. 예: ermore-org/ergo-ifdo`;
-        if (buildBranch.trim() && !r) return "브랜치를 적었다면 빌드 레포도 적어 주세요.";
+        if (fixedSafety) return ""; // the server keeps the saved rows
+        for (const r of usedRepos) {
+          const u = r.url.trim();
+          if (!u) return "빌드 레포 주소를 넣어 주세요.";
+          const saved = editing && (job.buildRepos ?? []).some((x) => !x.url && x.repo === u); // saved without an address
+          if (!saved && !isRepoUrl(u)) return `${u}: https://로 시작하는 저장소 주소를 그대로 붙여 넣어 주세요. 예: https://github.com/acme/web`;
+          if (!pickedImages(r, imageChoices).length && imageChoices.some((x) => x.version !== null)) return `${u}: 이 레포가 빌드하는 이미지를 골라 주세요.`;
+        }
         return "";
       }
       case "links": {
@@ -793,8 +825,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     runUser: runUser.trim(),
     files: !scriptLike ? [] : mode !== "edit" || filesTouched ? files.map((f) => ({ path: f.path, content: f.content ?? "" })) : undefined,
     // SSH script jobs: the server reads the tracked images from the files.
-    extraImages: scriptLike ? [] : extras.map((x) => ({ image: x.image.trim(), var: x.var, sourceRepo: canResources ? (x.repo ?? "").trim() : null })),
-    imageSourceRepo: scriptLike || !canResources ? null : (tracks.find((t) => t.var === "")?.repo ?? "").trim(),
+    extraImages: scriptLike ? [] : extras.map((x) => ({ image: x.image.trim(), var: x.var })),
     inventory: inv,
     targets,
     image: scriptLike ? "" : image.trim(),
@@ -812,8 +843,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     ...(copying ? { copySecretVarsFrom: source === "git" && copySecrets && secretVars === null ? job.id : null } : {}),
     hook,
     hookRule,
-    buildRepo: buildRepo.trim(),
-    buildBranch: buildRepo.trim() ? buildBranch.trim() : "",
+    buildRepos: usedRepos.map((r) => ({ url: r.url.trim(), branch: r.branch.trim(), images: pickedImages(r, imageChoices), on: r.on })),
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     protected: prot,
     lock,
@@ -1619,7 +1649,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
               </div>
             )}
             <TipSpot id="image">
-              <ExtraImagesEditor items={tracks} onChange={setTracks} mainLocked={source === "builtin"} canRepo={canResources} />
+              <ExtraImagesEditor items={tracks} onChange={setTracks} mainLocked={source === "builtin"} />
             </TipSpot>
           </Field>
         );
@@ -1878,27 +1908,10 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
               hint={
                 fixedSafety
                   ? "빌드 레포는 Owner나 Admin만 바꿀 수 있어요."
-                  : "이 레포에서 빌드 웹훅이 오면 이 작업에 빌드 중·성공·실패가 보여요. 이미지에 빌드 레포를 연결하지 않아도 돼요. 자동 배포를 켜면 빌드가 성공했을 때 배포해요."
+                  : "저장소 주소를 그대로 붙여 넣고, 그 레포가 빌드하는 이미지를 골라요. 빌드가 작업에 보이고, 자동 배포를 켜면 고른 이미지만 새 버전으로 바꿔 배포해요. 레포가 없는 이미지는 새 태그가 올라오면 배포해요."
               }
             >
-              <div className="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2">
-                <Input
-                  mono
-                  aria-label="빌드 레포"
-                  placeholder="ermore-org/ergo-ifdo 또는 저장소 주소"
-                  disabled={fixedSafety}
-                  value={buildRepo}
-                  onChange={(e) => setBuildRepo(e.target.value)}
-                />
-                <Input
-                  mono
-                  aria-label="빌드 브랜치"
-                  placeholder="브랜치 (비우면 전부)"
-                  disabled={fixedSafety || !buildRepo.trim()}
-                  value={buildBranch}
-                  onChange={(e) => setBuildBranch(e.target.value)}
-                />
-              </div>
+              <BuildRepoRows items={buildRepos} choices={imageChoices} onChange={setBuildRepos} disabled={fixedSafety} />
             </Field>
             <Field label="안전장치">
               <TipSpot id="access.safety">
@@ -1910,8 +1923,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     disabled={fixedSafety}
                     title="자동 배포"
                     desc={
-                      buildRepo.trim()
-                        ? `${repoPath(buildRepo.trim())}${buildBranch.trim() ? ` (${buildBranch.trim()})` : ""}의 빌드가 성공하면 배포해요. 빌드가 올린 태그가 있으면 규칙에 맞을 때만 그 태그로, 없으면 기본 태그로 배포해요.`
+                      usedRepos.some((r) => r.on === "build")
+                        ? "빌드 레포의 빌드가 성공하면 고른 이미지를 배포해요. 빌드가 올린 태그가 있으면 규칙에 맞을 때만 그 태그로, 없으면 기본 태그로 배포해요."
                         : "고른 규칙에 맞는 새 버전이 올라오면 바로 배포해요."
                     }
                   />
@@ -1993,7 +2006,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           ],
           ["env", "환경 변수", envSummary],
           ...(source === "git" ? ([["vars", "플레이북 변수", varsSummary]] as [JobStepId, string, React.ReactNode][]) : []),
-          ["access", "설정", `${editorsSummary} · ${safetySummary}${buildRepo.trim() ? ` · 빌드 레포 ${repoPath(buildRepo.trim())}${buildBranch.trim() ? ` (${buildBranch.trim()})` : ""}` : ""}`],
+          ["access", "설정", `${editorsSummary} · ${safetySummary}${usedRepos.length ? ` · 빌드 레포 ${usedRepos.map((r) => r.url.trim()).join(", ")}` : ""}`],
           [
             "links",
             "링크",
@@ -2447,9 +2460,9 @@ function FileBundleField({
 }
 
 /** Tracked images. VAR -> $VAR_TAG, $VAR_IMAGE; an empty name is the main image -> $IMAGE_TAG, $IMAGE. */
-function ExtraImagesEditor({ items, onChange, mainLocked, canRepo }: { items: ExtraDraft[]; onChange: (x: ExtraDraft[]) => void; mainLocked?: boolean; canRepo?: boolean }) {
+function ExtraImagesEditor({ items, onChange, mainLocked }: { items: ExtraDraft[]; onChange: (x: ExtraDraft[]) => void; mainLocked?: boolean }) {
   const set = (id: number, patch: Partial<ExtraDraft>) => onChange(items.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-  const cols = "grid grid-cols-[minmax(0,1fr)_120px_150px_auto] gap-2";
+  const cols = "grid grid-cols-[minmax(0,1fr)_150px_auto] gap-2";
   const hasMain = items.some((x) => x.var === "");
   // With the built-in playbook the first image is the one it runs: its variable name stays empty.
   const locked = (x: ExtraDraft, i: number) => !!mainLocked && i === 0 && x.var === "";
@@ -2459,7 +2472,6 @@ function ExtraImagesEditor({ items, onChange, mainLocked, canRepo }: { items: Ex
         <div className={cx(cols, "text-[12px] font-medium text-muted")}>
           <span>이미지</span>
           <span>변수 이름</span>
-          <span title="이 이미지를 빌드하는 Git 레포. 넣으면 빌드 중 상태가 보여요.">빌드 레포</span>
           <span className="w-7" />
         </div>
       )}
@@ -2480,15 +2492,6 @@ function ExtraImagesEditor({ items, onChange, mainLocked, canRepo }: { items: Ex
               disabled={locked(x, i)}
               value={x.var}
               onChange={(e) => set(x.id, { var: e.target.value.toUpperCase(), auto: false })}
-            />
-            <Input
-              mono
-              aria-label="빌드 레포"
-              placeholder="owner/name"
-              disabled={!canRepo}
-              title={canRepo ? "이 이미지를 빌드하는 Git 레포" : "빌드 레포는 Owner와 Admin이 정해요"}
-              value={x.repo ?? ""}
-              onChange={(e) => set(x.id, { repo: e.target.value })}
             />
             <Button size="sm" variant="ghost" iconOnly icon="trash" aria-label="이미지 빼기" onClick={() => onChange(items.filter((y) => y.id !== x.id))} />
           </div>
@@ -2572,14 +2575,106 @@ export function linkUrl(text: string): string | null {
   }
 }
 
-/** owner/name of a pasted clone or web address (the server does the same). */
-function repoPath(text: string): string {
-  let r = text.trim();
-  if (r.includes("://") || r.includes("@")) {
-    const m = r.match(/^(?:[a-z]+:\/\/)?(?:[^@/\s]+@)?[^/:\s]+[:/](.+)$/);
-    if (m) r = m[1].split(/[?#]/)[0].replace(/\/(?:-|src|tree|blob|actions|pulls|issues|commit|commits)(?:\/.*)?$/, "");
+/** An http(s) address with at least owner/name (the server cuts pages inside the repo and any login). */
+function isRepoUrl(text: string): boolean {
+  if (!/^https?:\/\/\S+$/.test(text)) return false;
+  try {
+    return new URL(text).pathname.split("/").filter(Boolean).length >= 2;
+  } catch {
+    return false;
   }
-  return r.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "").toLowerCase();
+}
+
+/** The images a row builds: the picked ones the job still has; a job's only image needs no picking. */
+function pickedImages(r: BuildRepoDraft, choices: ImageChoice[]): string[] {
+  const refs = [...new Set(choices.map((x) => x.ref))];
+  return refs.length === 1 ? refs : refs.filter((ref) => r.images.includes(ref));
+}
+
+/** Images whose version comes from the same variable deploy together, so a build has to push all of them. */
+function withSameVersion(images: string[], choices: ImageChoice[]): string[] {
+  const versions = new Set(choices.filter((x) => x.version !== null && images.includes(x.ref)).map((x) => x.version));
+  return [...new Set([...images, ...choices.filter((x) => x.version !== null && versions.has(x.version)).map((x) => x.ref)])];
+}
+
+/** Build repos: address, branch, the images it builds and what deploys them. */
+function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRepoDraft[]; choices: ImageChoice[]; onChange: (x: BuildRepoDraft[]) => void; disabled?: boolean }) {
+  const set = (id: number, patch: Partial<BuildRepoDraft>) => onChange(items.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const refs = [...new Set(choices.map((x) => x.ref))];
+  const toggle = (r: BuildRepoDraft, ref: string) => {
+    const picked = pickedImages(r, choices);
+    const group = r.on === "build" ? withSameVersion([ref], choices) : [ref];
+    set(r.id, { images: picked.includes(ref) ? picked.filter((x) => !group.includes(x)) : [...new Set([...picked, ...group])] });
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      {items.map((r) => {
+        const picked = pickedImages(r, choices);
+        return (
+          <div key={r.id} className="flex flex-col gap-2 rounded-lg border border-line p-3">
+            {r.check && !picked.length && (
+              <div className="text-[12.5px] text-warn">확인 필요: 이 레포가 빌드하는 이미지를 골라 저장하면 자동 배포가 다시 돼요.</div>
+            )}
+            <div className="flex gap-2">
+              <Input
+                mono
+                className="flex-1 min-w-0"
+                aria-label="빌드 레포 주소"
+                placeholder="https://github.com/acme/web"
+                disabled={disabled}
+                value={r.url}
+                onChange={(e) => set(r.id, { url: e.target.value })}
+              />
+              {!disabled && (
+                <Button size="sm" variant="ghost" iconOnly icon="trash" aria-label="빌드 레포 빼기" onClick={() => onChange(items.filter((x) => x.id !== r.id))} />
+              )}
+            </div>
+            <div className="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-2 gap-2">
+              <Input
+                mono
+                aria-label="빌드 브랜치"
+                placeholder="브랜치 (비우면 전부)"
+                disabled={disabled}
+                value={r.branch}
+                onChange={(e) => set(r.id, { branch: e.target.value })}
+              />
+              <Select
+                aria-label="배포 시점"
+                disabled={disabled}
+                value={r.on}
+                onChange={(e) => {
+                  const on = e.target.value as BuildRepoDraft["on"];
+                  set(r.id, { on, images: on === "build" ? withSameVersion(picked, choices) : picked });
+                }}
+              >
+                <option value="build">빌드가 성공하면 배포</option>
+                <option value="tag">새 태그가 올라오면 배포 (빌드는 보기만)</option>
+              </Select>
+            </div>
+            {refs.length > 1 && (
+              <div role="group" aria-label="이 레포가 빌드하는 이미지" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px]">
+                <span className="text-muted">빌드하는 이미지</span>
+                {refs.map((ref) => (
+                  <label key={ref} title={ref} className="inline-flex items-center gap-1.5 font-mono cursor-pointer">
+                    <input type="checkbox" className="accent-(--accent) size-3.5" disabled={disabled} checked={picked.includes(ref)} onChange={() => toggle(r, ref)} />
+                    {ref.slice(ref.lastIndexOf("/") + 1)}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {!disabled && items.length < 10 && (
+        <div>
+          <Button size="sm" icon="plus" onClick={() => onChange([...items, { id: ++stepSeq, url: "", branch: "", images: [], on: "build", check: false }])}>
+            빌드 레포 더하기
+          </Button>
+        </div>
+      )}
+      {disabled && !items.length && <span className="text-[12.5px] text-muted">없음</span>}
+    </div>
+  );
 }
 
 /** Web links: name (optional, the host when empty) and address. */

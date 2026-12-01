@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApi, useApp } from "../lib/app";
-import type { Build, Job, JobImage, Run } from "../lib/types";
+import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, shortImage, useRun } from "../modals/RunModals";
 import { BuildBadge, buildNo, buildState, elapsed } from "../components/BuildBadge";
@@ -161,8 +161,46 @@ export function JobLinks({ job, className }: { job: Job; className?: string }) {
   );
 }
 
-/** Where the job's builds come from, for titles and the job page. */
-const buildSource = (j: Job) => (j.buildRepo ? `${j.buildRepo}${j.buildBranch ? ` (${j.buildBranch})` : ""}` : null);
+const needsCheck = (j: Job) => (j.buildRepos ?? []).some((r) => r.check);
+const imageName = (ref: string) => ref.slice(ref.lastIndexOf("/") + 1);
+
+/** What starts an auto-deploy of the job. Images no build repo covers deploy on their own new tags. */
+function autoDeployText(j: Job): string {
+  if (needsCheck(j)) return "멈춤 · 빌드 레포를 확인해야 해요";
+  const onBuild = (j.buildRepos ?? []).filter((r) => r.on === "build");
+  const byTag = `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})`;
+  if (!onBuild.length) return byTag;
+  const refs = [...(j.image ? [j.image] : []), ...(j.extraImages ?? []).map((x) => x.ref)];
+  const rest = refs.some((ref) => !onBuild.some((r) => !r.images.length || r.images.includes(ref)));
+  return rest ? `빌드가 성공하면 배포 · 나머지 이미지는 ${byTag}` : "빌드가 성공하면 바로 배포";
+}
+
+/** The job's build repos, one per line: address, branch, the images it builds. */
+function BuildRepoLines({ job }: { job: Job }) {
+  return (
+    <span className="flex flex-col gap-1.5">
+      {(job.buildRepos ?? []).map((r) => (
+        <span key={`${r.url || r.repo}@${r.branch ?? ""}`} className="flex flex-col min-w-0">
+          <span className="font-mono text-[12.5px] break-all">
+            {r.url ? (
+              <a href={r.url} target="_blank" rel="noreferrer noopener" className="text-accent hover:underline">
+                {r.url}
+              </a>
+            ) : (
+              <span title="주소가 없어 호스트는 비교하지 않아요. 작업 편집 → 설정에서 https://부터 붙여 넣어 주세요.">
+                {r.repo} <span className="text-warn font-sans">· 주소 없음</span>
+              </span>
+            )}
+            {r.branch && <span className="text-muted"> ({r.branch})</span>}
+          </span>
+          <span className={cx("text-[12px]", r.check ? "text-warn" : "text-muted")}>
+            {r.check ? "확인 필요 · 빌드하는 이미지를 골라 주세요" : `${r.images.map(imageName).join(", ") || "작업 전체"} · ${r.on === "build" ? "빌드 성공 시 배포" : "새 태그에 배포"}`}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
 
 /** 권한 column: both switches always shown, colored when on and faded when off, so rows line up. */
 function JobFlags({ job: j }: { job: Job }) {
@@ -173,7 +211,7 @@ function JobFlags({ job: j }: { job: Job }) {
       tone: "accent",
       icon: "refresh",
       label: "자동 배포",
-      title: !j.hook ? "자동 배포 꺼짐 · 직접 실행만" : j.buildRepo ? `${buildSource(j)}의 빌드가 성공하면 배포` : `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})`,
+      title: !j.hook ? "자동 배포 꺼짐 · 직접 실행만" : autoDeployText(j),
     },
   ];
   return (
@@ -185,6 +223,13 @@ function JobFlags({ job: j }: { job: Job }) {
           </Chip>
         </span>
       ))}
+      {needsCheck(j) && (
+        <span title="빌드 레포가 빌드하는 이미지를 골라야 자동 배포가 다시 돼요 (작업 편집 → 설정)">
+          <Chip tone="warn" icon="alert">
+            확인 필요
+          </Chip>
+        </span>
+      )}
     </span>
   );
 }
@@ -610,13 +655,12 @@ export function JobDetail() {
                   "자동 배포",
                   !j.hook ? (
                     <span className="text-muted">수동 실행만</span>
-                  ) : j.buildRepo ? (
-                    "빌드가 성공하면 바로 배포"
                   ) : (
-                    `새 태그가 올라오면 바로 배포 (${j.hookRule || "모든 태그"})`
+                    <span className={needsCheck(j) ? "text-warn" : undefined}>{autoDeployText(j)}</span>
                   ),
+                  "!whitespace-normal",
                 ],
-                ["빌드 레포", buildSource(j) ? <span className="font-mono text-[12.5px]">{buildSource(j)}</span> : <span className="text-muted">없음 · 이미지의 빌드 레포를 따라가요</span>],
+                ["빌드 레포", j.buildRepos?.length ? <BuildRepoLines job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
                 ["링크", j.links?.length ? <JobLinks job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
                 ["안전장치", [j.protected && "운영 보호", j.lock && "동시 실행 잠금", j.rollback && "실패 시 되돌리기"].filter(Boolean).join(" · ") || "없음"],
                 [
@@ -694,6 +738,7 @@ const buildDate = (at: number) => {
 
 /** 이미지 빌드 on the job page: a tab per image the job follows, then its builds as 빌드 번호 | 태그 | 상태 | 날짜 (running first). */
 function ImageBuilds({ job }: { job: Job }) {
+  const { can, runAction } = useApp();
   const [poll, setPoll] = useState(0);
   const { data } = useApi<JobImage[]>(`/jobs/${encodeURIComponent(job.id)}/images`, poll);
   const [pick, setPick] = useState<string | null>(null);
@@ -703,10 +748,24 @@ function ImageBuilds({ job }: { job: Job }) {
   if (!data?.length) return null;
   const cur = data.find((im) => im.ref === pick) ?? data[0];
   const builds = [...cur.builds].sort((a, b) => Number(b.active) - Number(a.active) || b.startedAt - a.startedAt);
-  const name = (im: JobImage) => (im.repo ? `빌드 레포 · ${im.ref}${im.branch ? ` (${im.branch})` : ""}` : im.var ? im.var.toLowerCase() : im.ref.slice(im.ref.lastIndexOf("/") + 1));
+  // 시험 빌드: a made-up build in the host's own format. It shows here and never deploys.
+  const test = (r: BuildRepo, fail: boolean) => {
+    const host = r.url ? new URL(r.url).hostname : "";
+    const provider = host === "github.com" ? "github" : host.includes("gitlab") ? "gitlab" : "gitea";
+    runAction(() => api.post("/integrations/git/test", { jobId: job.id, repo: r.repo, url: r.url, fail, provider }), fail ? "실패하는 시험 빌드를 보냈어요" : "시험 빌드를 보냈어요. 배포는 하지 않아요").then(() => setPoll(3000));
+  };
+  const repos = (job.buildRepos ?? []).filter((r, i, all) => all.findIndex((o) => o.repo === r.repo && o.url === r.url) === i);
+  const repoLabel = (r: BuildRepo) => (r.url ? r.url.replace(/^https?:\/\//, "") : r.repo);
+  const tests: MenuItem[] = !can("resources")
+    ? []
+    : repos.flatMap((r) => [
+        { label: `시험 빌드 · ${repoLabel(r)}`, icon: "play" as const, onClick: () => test(r, false) },
+        { label: `실패 시험 · ${repoLabel(r)}`, icon: "alert" as const, onClick: () => test(r, true) },
+      ]);
+  const name = (im: JobImage) => (im.repo ? `빌드 레포 · ${im.name ?? im.ref}${im.branch ? ` (${im.branch})` : ""}` : im.var ? im.var.toLowerCase() : im.ref.slice(im.ref.lastIndexOf("/") + 1));
   return (
     <Card>
-      <CardHeader title="이미지 빌드" sub={job.buildRepo ? "빌드 레포의 빌드는 이미지 연결 없이도 모여요" : undefined} />
+      <CardHeader title="이미지 빌드">{tests.length > 0 && <MoreMenu label="시험 빌드 메뉴" items={tests} />}</CardHeader>
       <div role="tablist" aria-label="이미지" className="flex flex-wrap gap-1.5 px-5 pt-3 pb-3 border-b border-line">
         {data.map((im) => (
           <button
@@ -766,7 +825,7 @@ function ImageBuilds({ job }: { job: Job }) {
               })}
             </tbody>
           </table>
-          {!builds.length && <Empty>{cur.sourceRepo ? "아직 받은 빌드가 없어요." : "빌드 레포를 연결하면 이 이미지의 빌드가 여기에 모여요."}</Empty>}
+          {!builds.length && <Empty>{cur.linked ? "아직 받은 빌드가 없어요." : "작업 편집 → 설정에서 이 이미지를 빌드하는 레포를 넣으면 빌드가 여기에 모여요."}</Empty>}
         </TableWrap>
       </div>
     </Card>

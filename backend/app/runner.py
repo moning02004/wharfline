@@ -243,7 +243,7 @@ def build_script(db: Session, job: dict, groups: list[str], no: int, tag: str, t
         ("", f"대상: {job['inventory']} / {s.target_label(groups, inv)} → {', '.join(h['ip'] for h in all_hosts)}"),
         ("", f"잠금 획득: {names} (동시 실행 금지)"),
     ]
-    built = githooks.build_for_tag(db, job["image"], tag) if has_image else None
+    built = githooks.build_for_tag(db, job.get("buildRepos"), job["image"], tag) if has_image else None
     if built:
         head_lines.insert(4, ("", githooks.build_line(built)))
     head = {"name": "준비", "lines": head_lines}
@@ -464,7 +464,7 @@ def real_head(db: Session, job: dict, groups: list[str], rec: m.Run, requested_t
         lines.append(("", f"이미지: {job['image']}:{rec.tag}"))
         if requested_tag == "latest":
             lines.append(("", f"latest → {rec.tag}"))
-        built = githooks.build_for_tag(db, job["image"], rec.tag)
+        built = githooks.build_for_tag(db, job.get("buildRepos"), job["image"], rec.tag)
         if built:
             lines.append(("", githooks.build_line(built)))
     elif job.get("script") is None:

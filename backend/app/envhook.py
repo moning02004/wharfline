@@ -50,11 +50,11 @@ def gitea_get(base: str, path: str, auth: str) -> tuple[int, Any]:
 
 def check_push(base: str, auth: str, repo: str) -> str:
     """The Gitea login name when it may push to `repo`; raises Rejected otherwise."""
-    return check_access(base, auth, repo, push=True)
+    return check_access(base, auth, repo, push=True)[0]
 
 
-def check_access(base: str, auth: str, repo: str, push: bool = False) -> str:
-    """The Gitea login name when it may see `repo` (and push to it, with `push`); raises Rejected otherwise."""
+def check_access(base: str, auth: str, repo: str, push: bool = False) -> tuple[str, str]:
+    """(Gitea login name, the repo's web address) when it may see `repo` (and push to it, with `push`); raises Rejected otherwise."""
     code, user = gitea_get(base, "user", auth)
     if code == 0:
         raise Rejected(502, "Gitea 에 연결하지 못했어요. 잠시 뒤 다시 해 주세요.")
@@ -68,7 +68,7 @@ def check_access(base: str, auth: str, repo: str, push: bool = False) -> str:
     perms = info.get("permissions") or {}
     if push and not (perms.get("push") or perms.get("admin")):
         raise Rejected(403, f"{user['login']} 은(는) {repo} 에 push 할 권한이 없어요.")
-    return str(user["login"])
+    return str(user["login"]), str(info.get("html_url") or "")
 
 
 def parse(payload: Any) -> tuple[str, list[list[str]], str]:

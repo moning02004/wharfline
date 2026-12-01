@@ -22,7 +22,7 @@ from . import store as s
 NAME = "wharfline · staging"
 ENV_NAME = "wharfline.staging"
 SERVICE_PATH = "/srv/wharfline"
-BUILD_REPO = "moning02004/wharfline"
+BUILD_REPO = "https://github.com/moning02004/wharfline"
 BACKEND = "ghcr.io/moning02004/wharfline-backend"
 FRONTEND = "ghcr.io/moning02004/wharfline-frontend"
 TAGS = ["v2026.11.08-2", "v2026.11.08-1"]  # newest first
@@ -85,7 +85,6 @@ def add_sample_script_job(db: Session, created_by: str | None = None) -> bool:
         for i, tag in enumerate(reversed(TAGS)):  # oldest first, so the newest ends up on top
             if tag not in {t.name for t in img.tags}:
                 img.tags.insert(0, m.ImageTag(name=tag, digest="", pushed="샘플", pushed_at=time.time() + i))
-        img.source_repo = img.source_repo or BUILD_REPO
     db.flush()
 
     if not db.scalar(select(m.EnvSet).where(m.EnvSet.name == ENV_NAME)):
@@ -104,7 +103,9 @@ def add_sample_script_job(db: Session, created_by: str | None = None) -> bool:
     job = m.Job(id=s.new_id("j"), name=NAME, image=None, default_tag="latest", repo=None, book=None,
                 script=SCRIPT, service_path=SERVICE_PATH, files=files, extra_images=extras, files_ver=1,
                 inventory=inv.name, targets=[], env=ENV_NAME, hook=True, hook_rule="v", protected=False,
-                lock=True, rollback=True, created_by=created_by)
+                lock=True, rollback=True, created_by=created_by,
+                build_repos=[{"url": BUILD_REPO, "repo": "moning02004/wharfline", "branch": None,
+                              "images": [BACKEND, FRONTEND], "on": "tag", "check": False}])
     db.add(job)
     db.flush()
     db.add(m.JobFileVersion(job_id=job.id, ver=1, files=files, changes={"added": ["docker-compose.yaml"], "changed": [], "removed": []},

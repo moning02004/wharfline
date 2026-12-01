@@ -147,18 +147,14 @@ export interface Job {
   filesVer: number | null;
   /** Watched images besides the main one: $VAR_IMAGE, $VAR_TAG, $VAR_IMAGE_REF. */
   extraImages: ExtraImage[];
-  /** Build repo (owner/name) of the main image. */
-  imageSourceRepo?: string | null;
   inventory: string;
   targets: string[];
   env: string;
   hook: boolean;
   /** Which new tags auto-deploy: "v" | "date" | "any" | "re:<regex>". */
   hookRule: string;
-  /** Git repo (owner/name) whose builds show on the job; with auto-deploy on, a successful one deploys it. */
-  buildRepo?: string | null;
-  /** Only this branch's builds; null: any. */
-  buildBranch?: string | null;
+  /** Which Git repo builds which of the job's images. */
+  buildRepos?: BuildRepo[];
   /** Web links of the deployed service. */
   links?: JobLink[];
   protected: boolean;
@@ -219,17 +215,34 @@ export interface JobLink {
 }
 
 /** GET /api/jobs/{id}/images: an image the job follows, with the tags collected and its recent builds.
- *  With `repo`, the job's own build repo instead (ref is owner/name). */
+ *  With `repo`, a build repo tied to no image instead (`name` is its owner/name). */
 export interface JobImage {
   ref: string;
+  name?: string;
   repo?: boolean;
   branch?: string | null;
   var: string; // "" = the main image (IMAGE_TAG)
   tagNow: string;
   literal: string | null; // a tag written in the file: watched, never picked
-  sourceRepo: string | null;
+  linked: boolean; // some build repo of the job builds it
   tags: { name: string; digest: string; pushedAt: number | null; build: Build | null }[];
   builds: Build[];
+}
+
+/** A Git repo whose CI builds images of a job. */
+export interface BuildRepo {
+  /** The pasted address, cut to the repo; "" when only its path is known. */
+  url: string;
+  /** owner/name, lower case. Builds are matched by it and the host of `url`. */
+  repo: string;
+  /** Only this branch's builds; null: any. */
+  branch: string | null;
+  /** Refs of the job's images it builds; empty: the whole job (nothing has a version to pick). */
+  images: string[];
+  /** Deploy when a build succeeds, or when a tag of those images is pushed. */
+  on: "build" | "tag";
+  /** Someone has to say which images it builds; auto-deploy waits until then. */
+  check: boolean;
 }
 
 export interface ExtraImage {
@@ -239,7 +252,6 @@ export interface ExtraImage {
   tagNow: string;
   tags?: string[];
   latestTag?: string | null;
-  sourceRepo?: string | null;
   build?: Build | null;
   /** Watched only (no variable): the tag written in the file. */
   literal?: string | null;
@@ -309,7 +321,6 @@ export interface Registry {
 export interface Image {
   ref: string;
   registry: string;
-  sourceRepo: string | null;
   tags: ImageTag[];
   usedBy: string[];
   /** How each job uses it (registry list only). */

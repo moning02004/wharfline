@@ -71,7 +71,7 @@ def test_viewer_sees_but_cannot_change_anything(client, login, open_job):
     assert _forbidden(client.post("/api/keys", json={"mode": "gen", "name": "viewer-key"}))
     assert _forbidden(client.post("/api/registries", json={"host": "ghcr.io"}))
     assert _forbidden(client.post("/api/images", json={"image": "nginx:1.29"}))
-    assert _forbidden(client.put("/api/images/source", json={"ref": "x", "sourceRepo": "a/b"}))
+    assert _forbidden(client.post("/api/integrations/git/test", json={"jobId": "x", "repo": "a/b"}))
     assert _forbidden(client.post("/api/integrations/git/secret"))
     envs = client.get("/api/envs").json()
     assert _forbidden(client.get(f"/api/envs/{envs[0]['id']}/values"))
@@ -235,9 +235,9 @@ def test_auto_deploy_of_a_protected_job_waits_for_approval(client, login):
         secret = githooks.new_secret(db)
         db.commit()
     inv = "staging"
-    r = client.post("/api/jobs", json=builtin_job("roles · hook prod", inv, f"{HOOK_IMAGE}:v1.0.0", hook=True, protected=True))
+    r = client.post("/api/jobs", json=builtin_job("roles · hook prod", inv, f"{HOOK_IMAGE}:v1.0.0", hook=True, protected=True,
+                                                    buildRepos=[{"url": f"https://git.example/{HOOK_REPO}", "on": "tag"}]))
     assert r.status_code == 200, r.text
-    assert client.put("/api/images/source", json={"ref": HOOK_IMAGE, "sourceRepo": HOOK_REPO}).status_code == 200
 
     before = last_run_no(client)
     pkg = {"action": "created", "package": {"type": "container", "name": "roles-hook", "version": "v1.0.1", "owner": {"login": "acme"}}}

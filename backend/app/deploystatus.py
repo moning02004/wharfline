@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from . import githooks
+from . import buildrepos, githooks
 from . import models as m
 from . import runner
 
@@ -30,27 +30,19 @@ WAIT_WINDOW = 600  # a successful build with nothing queued after this long depl
 RUN_DONE = {"ok": "ok", "bad": "failed", "cancel": "cancelled", "rejected": "rejected"}
 
 
-def related_jobs(db: Session, repo: str) -> list[m.Job]:
-    """Jobs that follow the repo, and jobs whose image (main or extra) that repo builds."""
-    refs = set(db.scalars(select(m.Image.ref).where(m.Image.source_repo == repo)))
-    out = []
-    for job in db.scalars(select(m.Job).order_by(m.Job.ord)):
-        if job.build_repo == repo or (not job.build_repo and (job.image in refs or any(x["ref"] in refs for x in job.extra_images or []))):
-            out.append(job)
-    return out
-
-
 def _deploys_automatically(job: m.Job, b: m.Build) -> bool:
     """Would this build's success start the job (integrations.auto_deploy / auto_deploy_build)?"""
-    if not job.hook or githooks.is_test_tag(b.tag):
+    if not job.hook or githooks.is_test_tag(b.tag) or buildrepos.paused(job.build_repos):
         return False
-    if job.build_repo:
-        return (not job.build_branch or job.build_branch == b.branch) and (not b.tag or githooks.tag_matches(job.hook_rule or "v", b.tag))
-    return bool(b.tag) and githooks.tag_matches(job.hook_rule or "v", b.tag)
+    fits = bool(b.tag) and githooks.tag_matches(job.hook_rule or "v", b.tag)
+    return any((r["on"] == "build" and buildrepos.follows(r, b.repo, b.host, b.branch) and (fits or not b.tag))
+               or (r["on"] == "tag" and buildrepos.names(r, b.repo, b.host) and fits) for r in job.build_repos or [])
 
 
-def _find_build(db: Session, repo: str, sha: str | None, branch: str | None) -> m.Build | None:
+def _find_build(db: Session, repo: str, host: str, sha: str | None, branch: str | None) -> m.Build | None:
     q = select(m.Build).where(m.Build.repo == repo)
+    if host:
+        q = q.where(m.Build.host == host)
     if sha:
         q = q.where(m.Build.sha.startswith(sha))
     elif branch:
@@ -81,10 +73,10 @@ def links_of(jobs: list[m.Job]) -> list[dict[str, str]]:
     return out
 
 
-def commit_status(db: Session, repo: str, sha: str | None = None, branch: str | None = None) -> dict[str, Any]:
+def commit_status(db: Session, repo: str, host: str, sha: str | None = None, branch: str | None = None) -> dict[str, Any]:
     repo, sha = repo.lower(), (sha or "").strip().lower() or None
-    jobs = related_jobs(db, repo)
-    b = _find_build(db, repo, sha, branch)
+    b = _find_build(db, repo, host, sha, branch)
+    jobs = githooks.jobs_of_repo(db, repo, host or (b.host if b else ""))
     out: dict[str, Any] = {"repo": repo, "sha": sha, "build": None, "deploys": [], "links": links_of(jobs),
                            "jobs": [{"id": j.id, "name": j.name, "autoDeploy": j.hook} for j in jobs]}
 

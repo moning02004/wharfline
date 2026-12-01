@@ -218,12 +218,10 @@ class Image(Base):
     ref: Mapped[str] = mapped_column(String(512), primary_key=True)
     ord: Mapped[int] = mapped_column(Integer, Identity())
     registry_id: Mapped[str | None] = mapped_column(ForeignKey("registries.id", ondelete="SET NULL"))
-    # Repository whose CI builds this image ("owner/name", or "group/sub/name" on GitLab), used to match Git build events.
-    source_repo: Mapped[str | None] = mapped_column(String(255), index=True)
     tags: Mapped[list[ImageTag]] = relationship(order_by="ImageTag.pushed_at.desc()", cascade="all, delete-orphan")
 
     def to_dict(self) -> dict[str, Any]:
-        return {"ref": self.ref, "registry": self.registry_id, "sourceRepo": self.source_repo, "tags": [t.to_dict() for t in self.tags]}
+        return {"ref": self.ref, "registry": self.registry_id, "tags": [t.to_dict() for t in self.tags]}
 
 
 class ImageTag(Base):
@@ -349,10 +347,9 @@ class Job(Base):
     compose: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # The server account the job's commands and files run as (scripts, compose, playbooks). None: the inventory's user.
     run_user: Mapped[str | None] = mapped_column(String(32))
-    # Build webhook: CI runs of this Git repo (owner/name) show on the job, and with auto-deploy on a successful
-    # one deploys it. build_branch limits it to one branch (None: any).
-    build_repo: Mapped[str | None] = mapped_column(String(255), index=True)
-    build_branch: Mapped[str | None] = mapped_column(String(255))
+    # Which Git repo's CI builds which of the job's images, and what deploys them: [{url, repo, branch, images, on, check}]
+    # (app/buildrepos.py).
+    build_repos: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     links: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)  # web links of the deployed service: [{name, url}]
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
@@ -376,7 +373,7 @@ class Job(Base):
                 "hook": self.hook, "protected": self.protected, "lock": self.lock, "rollback": self.rollback,
                 "last": {"status": self.last_status, "time": self.last_time, "duration": self.last_duration, "at": self.last_at},
                 "runUser": self.run_user,
-                "buildRepo": self.build_repo, "buildBranch": self.build_branch,
+                "buildRepos": [dict(x) for x in self.build_repos or []],
                 "links": [dict(x) for x in self.links or []],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
@@ -560,9 +557,10 @@ class Build(Base):
     """A CI run reported by a Git host: Gitea/GitHub Actions workflow runs or GitLab pipelines."""
 
     __tablename__ = "builds"
-    __table_args__ = (UniqueConstraint("repo", "run_id"),)
+    __table_args__ = (UniqueConstraint("host", "repo", "run_id"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     provider: Mapped[str] = mapped_column(String(16), default="gitea", server_default="gitea")  # gitea | github | gitlab
+    host: Mapped[str] = mapped_column(String(255), default="", server_default="")  # buildrepos.host_of; "" when no event told it
     repo: Mapped[str] = mapped_column(String(255), index=True)  # owner/name, lower case
     run_id: Mapped[int] = mapped_column(BigInteger)
     run_number: Mapped[int | None] = mapped_column(Integer)
@@ -582,7 +580,7 @@ class Build(Base):
         return self.status in ("queued", "in_progress")
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "provider": self.provider, "repo": self.repo, "runId": self.run_id, "runNumber": self.run_number, "workflow": self.workflow,
+        return {"id": self.id, "provider": self.provider, "host": self.host, "repo": self.repo, "runId": self.run_id, "runNumber": self.run_number, "workflow": self.workflow,
                 "title": self.title, "status": self.status, "active": self.active, "branch": self.branch, "sha": self.sha,
                 "url": self.url, "step": self.step, "tag": self.tag, "startedAt": self.started_at, "updatedAt": self.updated_at}
 

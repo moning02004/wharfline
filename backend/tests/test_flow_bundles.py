@@ -184,7 +184,7 @@ def test_a_tag_variable_not_ending_in_tag_is_exported_as_written(client, login):
     assert "APP_VERSION=v3" in log_text(run) and "APP_VERSION_TAG=v3" in log_text(run)
 
 
-def test_watched_only_image_redeploys_and_build_repo_links_itself(client, login):
+def test_watched_only_image_redeploys(client, login):
     from app import githooks
     from app.db import SessionLocal
 
@@ -200,22 +200,6 @@ def test_watched_only_image_redeploys_and_build_repo_links_itself(client, login)
     r = send_hook(client, secret, "registry_package", pkg, provider="github").json()
     assert "bundle · watch" in r["queued"]  # a watched-only image still redeploys
     assert wait_run(client, wait_auto_run(client, "bundle · watch", before)["no"])["extraTags"] == {}  # the file decides the version
-    view = next(j for j in client.get("/api/jobs").json() if j["id"] == job["id"])
-    assert view["extraImages"][0]["sourceRepo"] == "acme/watch"  # learned from the event
-
-
-def test_build_repo_for_hand_entered_images(client, login):
-    from tests.conftest import DEPLOYER
-
-    body = builtin_job("bundle · builds", "staging", "ghcr.io/acme/track-main:v1") | {
-        "imageSourceRepo": "acme/track",
-        "extraImages": [{"image": "ghcr.io/acme/track-side:v1", "var": "SIDE", "sourceRepo": "acme/track-side"}],
-    }
-    job = client.post("/api/jobs", json=body).json()
-    assert job["imageSourceRepo"] == "acme/track" and job["extraImages"][0]["sourceRepo"] == "acme/track-side"
-    login(DEPLOYER)  # a Deployer can't change build repos: the value is ignored
-    body2 = builtin_job("bundle · builds 2", "staging", "ghcr.io/acme/track-main:v1") | {"imageSourceRepo": "evil/repo"}
-    assert client.post("/api/jobs", json=body2).json()["imageSourceRepo"] == "acme/track"
 
 
 def test_registry_lists_how_each_job_uses_an_image(client, login):

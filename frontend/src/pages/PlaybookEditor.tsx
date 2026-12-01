@@ -298,7 +298,7 @@ export function PlaybookEditor({ mode, job, onClose }: { mode: Mode; job?: Job; 
       targets,
       runUser: runUser.trim(),
       image: editing ? imageText : "",
-      extraImages: editing ? job!.extraImages.map((x) => ({ image: x.defaultTag && x.defaultTag !== "latest" ? `${x.ref}:${x.defaultTag}` : x.ref, var: x.var, sourceRepo: null })) : [],
+      extraImages: editing ? job!.extraImages.map((x) => ({ image: x.defaultTag && x.defaultTag !== "latest" ? `${x.ref}:${x.defaultTag}` : x.ref, var: x.var })) : [],
       envMode: editing ? "keep" : copying && job!.env ? "copy" : "none",
       envName: copying && job!.env ? job!.env : null,
       envVars: [],

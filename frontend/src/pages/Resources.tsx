@@ -56,8 +56,6 @@ function RegistryActions({ g }: { g: Registry }) {
 export function Registries() {
   const { data } = useApi<{ registries: Registry[]; images: Image[] }>("/registries");
   const { openModal, can } = useApp();
-  const git = useApi<GitSettings>("/integrations/git").data;
-  const provider = lastSeenProvider(git) ?? "gitea";
   if (!data) return <Loading />;
   return (
     <>
@@ -109,7 +107,7 @@ export function Registries() {
           </table>
         </TableWrap>
       </Card>
-      <ImagesCard images={data.images} registries={data.registries} provider={provider} />
+      <ImagesCard images={data.images} registries={data.registries} />
     </>
   );
 }
@@ -156,7 +154,7 @@ function StatusCheckCard() {
         <div className="flex flex-col gap-3.5 min-w-0">
           <Field label="주소" hint="Wharfline 계정은 필요 없어요. .env 업로드처럼 Gitea 로그인(Authorization 헤더)으로 확인하고, 그 저장소를 볼 수 있으면 돼요.">
             <div className="flex gap-1.5">
-              <Input mono readOnly value={`${base}?repo=owner/name&sha=<커밋>&wait=55`} aria-label="배포 확인 주소" />
+              <Input mono readOnly value={`${base}?repo=https://git.example.com/owner/name&sha=<커밋>&wait=55`} aria-label="배포 확인 주소" />
               <Button icon="copy" onClick={() => copyText(base, toast)}>
                 복사
               </Button>
@@ -197,11 +195,31 @@ function StatusCheckCard() {
   );
 }
 
-function ImagesCard({ images, registries, provider }: { images: Image[]; registries: Registry[]; provider: GitProvider }) {
+const IMAGES_PER_PAGE = 20;
+
+function ImagesCard({ images, registries }: { images: Image[]; registries: Registry[] }) {
   const { runAction, toast, openModal, can, withSudo, refresh } = useApp();
   const manage = can("resources");
-  const test = (ref: string, fail: boolean) =>
-    runAction(() => api.post("/integrations/git/test", { ref, fail, provider }), fail ? "실패하는 시험 빌드를 보냈어요. 배포 작업 화면에서 확인해 보세요." : "시험 빌드를 보냈어요. 배포 작업 화면에서 확인해 보세요.").catch(() => toast("시험 빌드를 보내지 못했어요"));
+  const [q, setQ] = useState("");
+  const [registry, setRegistry] = useState(""); // a registry id, "none" (no saved registry) or "" (all)
+  const [usage, setUsage] = useState(""); // "used", "unused" or "" (all)
+  const [pageWanted, setPage] = useState(0);
+  // Any filter change starts again from the first page.
+  const filter = (set: (v: string) => void) => (e: { target: { value: string } }) => {
+    set(e.target.value);
+    setPage(0);
+  };
+  const needle = q.trim().toLowerCase();
+  const shown = images.filter(
+    (i) =>
+      (!needle || i.ref.toLowerCase().includes(needle)) &&
+      (!registry || (i.registry || "none") === registry) &&
+      (!usage || (usage === "used") === i.usedBy.length > 0),
+  );
+  const pages = Math.max(1, Math.ceil(shown.length / IMAGES_PER_PAGE));
+  const page = Math.min(pageWanted, pages - 1); // deleting the last row of the last page steps back
+  const start = page * IMAGES_PER_PAGE;
+  const rows = shown.slice(start, start + IMAGES_PER_PAGE);
 
   const delTag = (ref: string, tag: string) => runAction(() => api.del(`/images/tags?ref=${encodeURIComponent(ref)}&tag=${encodeURIComponent(tag)}`), `${tag} 태그를 지웠어요`);
   const showTags = (i: Image) => openModal((c) => <ImageTagsModal image={i} canDelete={manage} onDelete={delTag} onClose={c} />);
@@ -227,13 +245,6 @@ function ImagesCard({ images, registries, provider }: { images: Image[]; registr
     ...(i.tags.length ? [{ label: `태그 ${i.tags.length}개`, icon: "list" as const, onClick: () => showTags(i) }] : []),
     ...(manage
       ? [
-          { label: i.sourceRepo ? `빌드 레포 · ${i.sourceRepo}` : "빌드 레포 연결", icon: "git" as const, onClick: () => openModal((c) => <SourceRepoModal image={i} onClose={c} />) },
-          ...(i.sourceRepo
-            ? [
-                { label: "시험 빌드", icon: "play" as const, onClick: () => test(i.ref, false), title: `${PROVIDER_NAME[provider]} 형식으로 보내요` },
-                { label: "실패 시험", icon: "alert" as const, onClick: () => test(i.ref, true) },
-              ]
-            : []),
           { label: "삭제", icon: "trash" as const, danger: true, disabled: i.usedBy.length > 0, title: i.usedBy.length ? "배포 작업에서 쓰고 있어 지울 수 없어요" : undefined, onClick: () => del(i) },
         ]
       : []),
@@ -248,6 +259,25 @@ function ImagesCard({ images, registries, provider }: { images: Image[]; registr
           </Button>
         )}
       </CardHeader>
+      {images.length > 0 && (
+        <div className="flex items-center gap-2 flex-wrap px-5 py-3 border-b border-line">
+          <Input aria-label="이미지 이름으로 거르기" placeholder="이미지 이름으로 거르기" className="max-w-[260px]" value={q} onChange={filter(setQ)} />
+          <Select aria-label="레지스트리로 거르기" className="w-[220px]" value={registry} onChange={filter(setRegistry)}>
+            <option value="">모든 레지스트리</option>
+            {registries.map((g) => (
+              <option key={g.id} value={g.id}>
+                {`${g.host}/${g.namespace}`}
+              </option>
+            ))}
+            <option value="none">등록 안 된 레지스트리</option>
+          </Select>
+          <Select aria-label="쓰는 작업으로 거르기" className="w-[160px]" value={usage} onChange={filter(setUsage)}>
+            <option value="">사용 여부 전체</option>
+            <option value="used">쓰는 작업 있음</option>
+            <option value="unused">쓰는 작업 없음</option>
+          </Select>
+        </div>
+      )}
       <TableWrap>
         <table className="tbl">
           <thead>
@@ -259,14 +289,14 @@ function ImagesCard({ images, registries, provider }: { images: Image[]; registr
             </tr>
           </thead>
           <tbody>
-            {!images.length && (
+            {!rows.length && (
               <tr>
                 <td colSpan={4} className="!text-center text-muted py-6">
-                  아직 이미지가 없어요.
+                  {images.length ? "조건에 맞는 이미지가 없어요." : "아직 이미지가 없어요."}
                 </td>
               </tr>
             )}
-            {images.map((i) => {
+            {rows.map((i) => {
               const t = i.tags[0];
               return (
                 <tr key={i.ref}>
@@ -290,36 +320,27 @@ function ImagesCard({ images, registries, provider }: { images: Image[]; registr
           </tbody>
         </table>
       </TableWrap>
+      {shown.length > 0 && (
+        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-line text-[12.5px] text-muted tabular-nums">
+          <span>
+            {shown.length}개 중 {start + 1}–{start + rows.length}
+          </span>
+          {pages > 1 && (
+            <>
+              <Button size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
+                이전
+              </Button>
+              <span>
+                {page + 1} / {pages}
+              </span>
+              <Button size="sm" disabled={page === pages - 1} onClick={() => setPage(page + 1)}>
+                다음
+              </Button>
+            </>
+          )}
+        </div>
+      )}
     </Card>
-  );
-}
-
-/** Link an image to the Git repo that builds it, so builds show beside its jobs. Usually learned from the first push. */
-function SourceRepoModal({ image, onClose }: { image: Image; onClose: () => void }) {
-  const { runAction } = useApp();
-  const [repo, setRepo] = useState(image.sourceRepo ?? "");
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const ok = await runAction(() => api.put("/images/source", { ref: image.ref, sourceRepo: repo.trim() }), repo.trim() ? "빌드 레포를 연결했어요" : "연결을 풀었어요");
-    if (ok) onClose();
-  };
-  return (
-    <>
-      <ModalHead title="빌드 레포" sub={image.ref} onClose={onClose} />
-      <form id="srcRepo" onSubmit={save} className="contents">
-        <ModalBody>
-          <Field label="이 이미지를 빌드하는 저장소" htmlFor="srcRepoIn" hint="연결하면 배포 작업에 빌드 진행이 보여요. 첫 이미지 푸시 때 저절로 연결돼요.">
-            <Input id="srcRepoIn" mono autoFocus placeholder="owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} />
-          </Field>
-        </ModalBody>
-      </form>
-      <ModalFoot>
-        <Button onClick={onClose}>취소</Button>
-        <Button variant="primary" type="submit" form="srcRepo">
-          저장
-        </Button>
-      </ModalFoot>
-    </>
   );
 }
 
@@ -486,9 +507,9 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
               <li key={`${provider}-${i}`}>{step}</li>
             ))}
             <li>
-              <B>빌드 레포</B>는 첫 이미지 푸시 때 저절로 연결돼요. 바꾸려면 이미지 레지스트리의 ⋮ 메뉴에서 해요. 자동 배포가 켜진 작업은{" "}
-              <Mono>v</Mono>로 시작하는 새 태그가 올라오면 바로 배포돼요. 작업 편집 → 설정에서 작업마다 <B>빌드 레포</B>를 정하면 이미지 연결 없이
-              그 레포의 빌드가 작업에 보이고, 빌드가 성공하면 배포돼요.
+              작업 편집 → 설정 → <B>빌드 레포</B>에 저장소 주소를 <Mono>https://</Mono>부터 붙여 넣고, 그 레포가 빌드하는 이미지를 골라요. 그러면 빌드가
+              작업에 보이고, 자동 배포를 켜 두면 빌드가 성공했을 때 고른 이미지만 새 버전으로 배포돼요. 빌드 레포가 없는 이미지는 작업의 규칙에 맞는 새 태그가
+              올라오면 배포돼요.
             </li>
             <li className="text-faint">
               {name} 서버가 이 주소로 접속할 수 있어야 해요(localhost는 안 돼요).{" "}

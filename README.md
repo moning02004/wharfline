@@ -128,18 +128,22 @@ Gitea(Forgejo), GitHub, GitLab의 CI가 이미지를 빌드하는 동안 배포 
 | GitHub | Settings → Webhooks → Add webhook | Secret | Workflow runs, Workflow jobs, Registry packages |
 | GitLab | Settings → Webhooks → Add new webhook | Secret token | Pipeline events, Job events |
 
-3. 이미지 표에서 이미지마다 **빌드 레포**(`owner/name`, GitLab 하위 그룹은 `group/sub/name`)를 연결해요.
-   또는 **작업 편집 → 설정 → 빌드 레포**에서 작업마다 레포(필요하면 브랜치도)를 정해요. 그러면 이미지 연결 없이 그 레포의 빌드가 작업에 보이고, 자동 배포가 켜져 있으면 **빌드가 성공했을 때** 배포해요. 빌드가 올린 태그를 알면 작업의 태그 규칙에 맞을 때 그 태그로, 모르면(예: `latest`만 푸시) 작업의 기본 태그로 배포해요. 이런 작업은 태그 푸시만으로는 배포하지 않아요(두 번 배포하지 않게).
+3. **작업 편집 → 설정 → 빌드 레포**에 저장소 주소를 `https://`부터 그대로 붙여 넣고(사내 `http://` 주소도 돼요) 그 레포가 **빌드하는 이미지**를 골라요. 레포는 여러 개 넣을 수 있고, 이미지가 하나뿐인 작업은 고르지 않아도 돼요. 필요하면 브랜치도 정해요.
+   - **빌드가 성공하면 배포**: 자동 배포가 켜져 있으면 고른 이미지만 새 버전으로 바꾸고, 나머지는 지금 버전을 유지해요. 빌드가 올린 태그를 알면 작업의 태그 규칙에 맞을 때 그 태그로, 모르면(예: `latest`만 푸시) 기본 태그로 배포해요. 이 이미지들은 태그 푸시만으로는 배포하지 않아요(두 번 배포하지 않게). 한 레포가 여러 이미지를 빌드하면 태그가 같아야 해요.
+   - **새 태그가 올라오면 배포**: 빌드는 보여 주기만 하고, 고른 이미지의 새 태그가 배포해요. 빌드 레포가 없는 이미지도 새 태그로 배포해요.
+   - **확인 필요**: 어느 이미지를 빌드하는지 알 수 없는 레포예요(예전 설정을 옮겼거나 작업의 이미지가 바뀌었을 때). 이미지를 골라 저장할 때까지 그 작업의 자동 배포는 멈춰요.
+   - 빌드는 **호스트와 `owner/name`이 모두 같을 때만** 그 레포의 빌드로 봐요(`http`/`https`는 구분하지 않고, 기본이 아닌 포트는 구분해요). Git 서버가 웹훅에 적어 보내는 주소(Gitea는 `ROOT_URL`)와 같은 주소를 넣어 주세요. 다르면 활동 기록에 **빌드 레포 주소 확인**이 남아요. 예전 설정에서 옮겨 와 **주소 없음**으로 보이는 레포는 주소를 넣을 때까지 호스트를 비교하지 않아요.
 
 ### 배포 확인 (`GET /api/hooks/status`)
 
 push 한 커밋이 빌드되고 배포됐는지 물어보는 주소예요. 로컬에서 Claude 앱으로 개발하는 사람이 push 한 뒤 "배포 끝났어?"를 확인하는 데 써요. 웹훅 화면의 **배포 확인 주소** 카드에 CLAUDE.md 에 넣을 안내가 있어요.
 
 ```
-GET /api/hooks/status?repo=ermore-org/ergo-ifdo&sha=<커밋>&wait=55
+GET /api/hooks/status?repo=https://git.example.com/ermore-org/ergo-ifdo&sha=<커밋>&wait=55
 Authorization: <Gitea 로그인: .env 업로드와 같아요>
 ```
 
+- `repo`는 저장소 주소 전체나 `owner/name`이에요. 이 Gitea의 저장소만 확인할 수 있고, 다른 호스트의 같은 이름 저장소는 보여 주지 않아요.
 - 인증은 `.env 업로드`처럼 Gitea 로그인으로 해요. 그 저장소를 **볼 수만 있으면** 돼요(push 권한은 필요 없어요).
 - `sha`(앞 4자 이상)가 없으면 `branch`의 최근 빌드, 그것도 없으면 저장소의 최근 빌드를 봐요. `wait`(최대 55초)를 주면 상태가 바뀔 때까지 기다렸다 답해요.
 - `state`: `no_build` → `building` → `waiting_deploy` / `waiting_approval` → `deploying` → `deployed`. 실패는 `build_failed`, `deploy_failed`, 자동 배포할 작업이 없으면 `no_deploy`. `done`이 true 면 더 바뀌지 않아요. `ok`는 배포까지 성공했는지예요.
@@ -149,7 +153,7 @@ Authorization: <Gitea 로그인: .env 업로드와 같아요>
 - GitLab은 이미지 푸시 알림이 없어서 파이프라인 성공으로 새 태그를 알아요. Git 태그 파이프라인은 그 태그, 기본 브랜치는 커밋 SHA 앞 8자리(`CI_COMMIT_SHORT_SHA`)예요. 레포의 `.gitlab-ci.yml`과 같은 규칙이에요.
 - 예전 주소 `/api/hooks/gitea`도 계속 받아요. 이미 만든 Gitea 웹훅은 그대로 둬도 돼요.
 - Git 호스트가 Wharfline 주소에 접속할 수 있어야 해요.
-- 실제 Git 호스트 없이 확인하려면 Git 연동 카드에서 호스트를 고른 뒤 이미지 표의 **시험 빌드** / **실패 시험**을 누르면 그 호스트 형식의 이벤트가 같은 처리 경로로 흘러가요.
+- 실제 Git 호스트 없이 확인하려면 작업 화면의 **이미지 빌드** ⋮ 메뉴에서 **시험 빌드** / **실패 시험**을 누르면 그 호스트 형식의 빌드 이벤트가 같은 처리 경로로 흘러가요. 배포는 하지 않아요.
 - 웹훅 비밀값도 `make key-status` / `key-verify` / `key-rotate` 대상이에요.
 
 ## 서버와 에이전트

@@ -5,6 +5,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import buildrepos
 from .. import bundles
 from .. import events
 from .. import executor
@@ -45,9 +47,8 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
         "imageTags": img["tags"],
         "latestTag": img["tags"][0]["name"] if img["tags"] else None,
         "prevTag": s.prev_tag(db, j, img),
-        "build": githooks.build_for_job(db, job, scope),
-        "imageSourceRepo": db.get(m.Image, j["image"]).source_repo if has_image and db.get(m.Image, j["image"]) else None,
-        "extraImages": [extra_view(db, x, scope) for x in job.extra_images or []],
+        "build": githooks.worth_showing(githooks.job_build(db, job, scope)),
+        "extraImages": [extra_view(db, job, x, scope) for x in job.extra_images or []],
         "canEdit": s.can_edit(who, job),
         # Who made the job: their name, or the email when the account is gone; None for jobs made before this was kept.
         "createdByName": (maker.name if (maker := db.get(m.Member, job.created_by)) else job.created_by) if job.created_by else None,
@@ -57,12 +58,12 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
     }
 
 
-def extra_view(db: Session, x: dict, scope: set[str] | None = None) -> dict:
-    """An extra watched image with the tags Wharfline knows (newest first), its build repo and its CI build worth showing."""
+def extra_view(db: Session, job: m.Job, x: dict, scope: set[str] | None = None) -> dict:
+    """An extra watched image with the tags Wharfline knows (newest first) and its CI build worth showing."""
     img = db.get(m.Image, x["ref"])
     tags = [t.name for t in img.tags] if img else []
-    return {**x, "tags": tags, "latestTag": tags[0] if tags else None, "sourceRepo": img.source_repo if img else None,
-            "build": githooks.build_for_image(db, x["ref"], scope)}
+    return {**x, "tags": tags, "latestTag": tags[0] if tags else None,
+            "build": githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope))}
 
 
 def member_names(db: Session) -> dict[str, str]:
@@ -256,7 +257,14 @@ class ExtraImageIn(BaseModel):
     """A watched image besides the main one. VAR becomes $VAR_IMAGE, $VAR_TAG and $VAR_IMAGE_REF."""
     image: str
     var: str
-    sourceRepo: str | None = None  # Git repo whose CI builds it (owner/name); None leaves it as it is
+
+
+class BuildRepoIn(BaseModel):
+    """A Git repo whose CI builds images of the job (app/buildrepos.py)."""
+    url: str  # https://host/owner/name; a saved row without an address may send its owner/name back
+    branch: str = ""  # only builds of this branch; empty: any
+    images: list[str] = []  # refs of the job's images it builds; may be empty when the job has one image, or none with a version
+    on: Literal["build", "tag"] = "build"  # deploy when a build succeeds, or when a tag of those images is pushed
 
 
 class JobIn(BaseModel):
@@ -266,7 +274,6 @@ class JobIn(BaseModel):
     servicePath: str = ""  # SSH script jobs: folder on the servers; default /srv/<job slug>
     files: list[FileIn] | None = None  # SSH script jobs: uploaded to SERVICE_PATH; None keeps the current files on edit
     extraImages: list[ExtraImageIn] = []
-    imageSourceRepo: str | None = None  # build repo of the main image; None leaves it as it is
     inventory: str
     targets: list[str] = []
     image: str = ""
@@ -289,9 +296,8 @@ class JobIn(BaseModel):
     keepSecretVars: list[str] = []
     compose: ComposeIn | None = None  # a Docker Compose app: Wharfline writes the script (playbook.source must be "script")
     runUser: str = ""  # the server account the job runs as on each server; empty: the inventory's account
-    buildRepo: str = ""  # Git repo (owner/name, or its URL) whose builds show on the job and auto-deploy it; empty: none
-    buildBranch: str = ""  # only builds of this branch; empty: any
-    links: list[LinkIn] = []  # web links of the deployed service
+    buildRepos: list[BuildRepoIn] | None = None  # None: none on create, keep the saved ones on edit
+    links: list[LinkIn] | None = None  # web links of the deployed service. None: none on create, keep the saved ones on edit
 
 
 class JobUpdate(JobIn):
@@ -396,28 +402,37 @@ RESERVED_VARS = {"SERVICE_PATH", "ENV_FILE", "IMAGE", "IMAGE_TAG", "IMAGE_REF", 
 MAX_EXTRA_IMAGES = 10
 
 
-SOURCE_REPO_RE = re.compile(r"^[^/\s]+(/[^/\s]+)+$")  # owner/name, or group/subgroup/name on GitLab
 BRANCH_RE = re.compile(r"^[^\s~^:?*\[\\]{1,255}$")
-REPO_ADDR_RE = re.compile(r"^(?:[a-z]+://)?(?:[^@/\s]+@)?[^/:\s]+[:/](.+)$")  # https://host/o/n, git@host:o/n.git, ssh://git@host/o/n
-REPO_PAGE_RE = re.compile(r"/(?:-|src|tree|blob|actions|pulls|issues|commit|commits)(?:/.*)?$")  # a page inside the repo
+MAX_BUILD_REPOS = 10
 MAX_LINKS = 20
 
 
-def check_build_repo(repo: str, branch: str) -> tuple[str | None, str | None]:
-    """(owner/name, branch) a job follows. A pasted clone or web address is cut down to its path."""
-    repo = repo.strip()
-    if "://" in repo or "@" in repo:
-        if found := REPO_ADDR_RE.match(repo):
-            repo = REPO_PAGE_RE.sub("", found.group(1).split("?")[0].split("#")[0])
-    repo = repo.strip("/").lower().removesuffix(".git")
-    if not repo:
-        return None, None
-    if not SOURCE_REPO_RE.match(repo):
-        raise HTTPException(400, f"빌드 레포 {repo}는 owner/name 형식으로 넣어 주세요. 예: ermore-org/ergo-ifdo")
-    branch = branch.strip()
-    if branch and not BRANCH_RE.match(branch):
-        raise HTTPException(400, f"브랜치 이름 {branch}을(를) 확인해 주세요.")
-    return repo, branch or None
+def check_build_repos(items: list[BuildRepoIn], image: str | None, extras: list[dict], current: list[dict]) -> list[dict]:
+    """Rows for Job.build_repos. Saving them says which images each repo builds, so none needs a check any more."""
+    if len(items) > MAX_BUILD_REPOS:
+        raise HTTPException(400, f"빌드 레포는 {MAX_BUILD_REPOS}개까지 넣을 수 있어요.")
+    out: list[dict] = []
+    for it in items:
+        text = it.url.strip()
+        if not text:
+            raise HTTPException(400, "빌드 레포 주소를 넣어 주세요. 예: https://github.com/acme/web")
+        found = buildrepos.parse_url(text)
+        if not found and any(not r["url"] and r["repo"] == text for r in current):
+            found = "", text  # migrated without an address
+        if not found:
+            raise HTTPException(400, "빌드 레포는 https://로 시작하는 저장소 주소를 그대로 붙여 넣어 주세요. 예: https://github.com/acme/web")
+        url, repo = found
+        branch = it.branch.strip()
+        if branch and not BRANCH_RE.match(branch):
+            raise HTTPException(400, f"브랜치 이름 {branch}을(를) 확인해 주세요.")
+        if any(r["repo"] == repo and buildrepos.host_of(r["url"]) == buildrepos.host_of(url) and (r["branch"] or "") == branch for r in out):
+            raise HTTPException(400, f"{url or repo}{f' ({branch})' if branch else ''}을(를) 두 번 넣었어요. 한 줄에서 이미지를 함께 골라 주세요.")
+        try:
+            images = buildrepos.pick_images(it.images, it.on, image, extras)
+        except ValueError as e:
+            raise HTTPException(400, f"{url or repo}: {e}") from e
+        out.append({"url": url, "repo": repo, "branch": branch or None, "images": images, "on": it.on, "check": False})
+    return out
 
 
 def check_links(items: list[LinkIn]) -> list[dict[str, str]] | None:
@@ -438,19 +453,6 @@ def check_links(items: list[LinkIn]) -> list[dict[str, str]] | None:
     if len(out) > MAX_LINKS:
         raise HTTPException(400, f"링크는 {MAX_LINKS}개까지 넣을 수 있어요.")
     return out or None
-
-
-def set_source_repo(db: Session, ref: str | None, repo: str | None) -> None:
-    """Link an image to the Git repo whose CI builds it (shared by every job using the image). None: leave it."""
-    if ref is None or repo is None or not s.can(s.current_member(db), "resources"):
-        return  # build repos are an Owner/Admin setting; a Deployer's value is ignored
-    repo = repo.strip().lower().removesuffix(".git")
-    if repo and not SOURCE_REPO_RE.match(repo):
-        raise HTTPException(400, f"빌드 레포 {repo}는 owner/name 형식으로 넣어 주세요. 예: moning02004/wharfline")
-    img = db.get(m.Image, ref)
-    if img and (img.source_repo or "") != repo:
-        img.source_repo = repo or None
-        s.log_act(db, "빌드 레포 연결", f"{ref} ← {repo or '없음'}")
 
 
 def derived_images(db: Session, files: list[dict] | None, current: list[dict] | None) -> tuple[str | None, list[dict]]:
@@ -503,7 +505,6 @@ def check_extra_images(db: Session, items: list[ExtraImageIn], current: list[dic
         ref, tag = s.parse_image(it.image.strip())
         s.ensure_image(db, ref, tag)
         db.flush()
-        set_source_repo(db, ref, it.sourceRepo)
         out.append({"ref": ref, "var": var, "defaultTag": tag, "tagNow": before.get((ref, var), {}).get("tagNow", "-")})
     return out
 
@@ -760,13 +761,12 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         raise HTTPException(403, s.NO_PERM)  # pasting writes new .env values
     if not s.can(me, "run_protected"):
         body.protected, body.hook, body.hookRule = True, False, "v"  # Deployers: protected on, auto-deploy off
-        body.buildRepo, body.buildBranch = "", ""
+        body.buildRepos = None
     name = check_name(db, body.name)
     check_target(db, body.inventory, body.targets)
     editors = check_editors(db, body.editors)
     repo, path, ref, tag, script, service_path = resolve_playbook(db, body)
     db.flush()
-    set_source_repo(db, ref, body.imageSourceRepo)
 
     if body.envMode == "none":
         env_name = ""  # no .env for this job; one can be attached later
@@ -797,8 +797,8 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None,
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
     )
-    job.build_repo, job.build_branch = check_build_repo(body.buildRepo, body.buildBranch)
-    job.links = check_links(body.links)
+    job.build_repos = check_build_repos(body.buildRepos or [], ref, extras, [])
+    job.links = check_links(body.links or [])
     db.add(job)
     db.flush()
     save_secret_vars(db, job.id, secret_vars)
@@ -820,7 +820,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         raise HTTPException(403, s.NO_PERM)  # pasting writes .env values
     if not s.can(me, "run_protected"):
         body.protected, body.hook, body.hookRule = job.protected, job.hook, job.hook_rule  # Deployers can't change 운영 보호 or 자동 배포
-        body.buildRepo, body.buildBranch = job.build_repo or "", job.build_branch or ""  # nor where auto-deploys come from
+        body.buildRepos = None  # nor where auto-deploys come from
     name = check_name(db, body.name, self_id=job.id)
     check_target(db, body.inventory, body.targets)
     editors = check_editors(db, body.editors)
@@ -832,7 +832,6 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
 
     repo, path, ref, tag, script, service_path = resolve_playbook(db, body)
     db.flush()
-    set_source_repo(db, ref, body.imageSourceRepo)
     files = None if script is None else job.files if body.files is None else bundles.check_files([f.model_dump() for f in body.files])
     if body.playbook.source == "upload":
         files = playbook_files(body.files, path or "", job.files if job.repo is None and job.script is None else None)
@@ -869,7 +868,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "hook": (body.hook, check_hook_rule(body.hookRule)), "protected": body.protected, "lock": body.lock, "rollback": body.rollback,
         "vars": (play_vars or [], secret_vars),  # secret values are compared, never logged
         "runUser": check_run_user(body.runUser),
-        "build": check_build_repo(body.buildRepo, body.buildBranch), "links": check_links(body.links),
+        "build": buildrepos.refit(job.build_repos, ref, extra_images) if body.buildRepos is None
+        else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
     }
     old = {
         "name": job.name, "playbook": (job.repo, job.book, job.script, job.service_path, job.compose), "files": job.files,
@@ -878,7 +878,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "hook": (job.hook, job.hook_rule), "protected": job.protected, "lock": job.lock, "rollback": job.rollback,
         "vars": ([list(x) for x in job.play_vars or []], current_secret),
         "runUser": job.run_user,
-        "build": (job.build_repo, job.build_branch), "links": job.links or None,
+        "build": job.build_repos or [], "links": job.links or None,
     }
     changed += [k for k in new if new[k] != old[k] and k not in changed]
 
@@ -895,7 +895,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         save_secret_vars(db, job.id, secret_vars)
     job.play_vars = play_vars
     job.run_user = new["runUser"]
-    job.build_repo, job.build_branch = new["build"]
+    job.build_repos = new["build"]
     job.links = new["links"]
 
     if changed:
@@ -1180,9 +1180,9 @@ def job_builds(job_id: str, db: Session = Depends(get_db), scope: set[str] | Non
     refs = ([("", job.image)] if job.image else []) + [(x["var"] or x["ref"], x["ref"]) for x in job.extra_images or []]
     out = {}
     for var, ref in refs:
-        out[var] = githooks.current_build(db, ref, scope)
-    if job.build_repo:  # the job's own build repo stands for the main image
-        out[""] = githooks.current_repo_build(db, job.build_repo, scope, job.build_branch)
+        out[var] = githooks.image_build(db, job, ref, scope)
+    if job.build_repos:
+        out[""] = githooks.job_build(db, job, scope)  # rows that name no image stand for the main one
     return out
 
 
@@ -1196,15 +1196,16 @@ def job_images(job_id: str, db: Session = Depends(get_db), scope: set[str] | Non
         {"ref": x["ref"], "var": x.get("var") or "", "tagNow": x.get("tagNow") or "-", "literal": x.get("literal")}
         for x in job.extra_images or []]
     out: list[dict] = []
-    if job.build_repo:  # the job's own build repo first: its builds, whichever image they push
-        out.append({"ref": job.build_repo, "var": "", "tagNow": job.tag_now, "literal": None, "repo": True,
-                    "branch": job.build_branch, "sourceRepo": job.build_repo, "tags": [],
-                    "builds": githooks.repo_builds(db, job.build_repo, 20, scope, job.build_branch)})
+    for r in job.build_repos or []:  # repos tied to no image have a tab of their own
+        if not r["images"]:
+            out.append({"ref": f"{r['url'] or r['repo']}@{r['branch'] or ''}", "name": r["repo"], "var": "", "tagNow": job.tag_now, "literal": None,
+                        "repo": True, "branch": r["branch"], "linked": True, "tags": [],
+                        "builds": githooks.repo_builds(db, r, 20, scope)})
     for it in items:
         if any(o["ref"] == it["ref"] for o in out):
             continue  # images sharing a variable, or the main image listed again
         img = db.get(m.Image, it["ref"])
-        builds = githooks.builds_for_image(db, it["ref"], limit=20, scope=scope)
+        builds = githooks.image_builds(db, job, it["ref"], limit=20, scope=scope)
         by_tag: dict[str, dict] = {}
         for b in builds:  # newest first: the first build with a tag is the one that pushed it
             if b.get("tag"):
@@ -1212,7 +1213,7 @@ def job_images(job_id: str, db: Session = Depends(get_db), scope: set[str] | Non
         # Sample tags carry a placeholder time (1e9 − n): no time rather than a date in 2001.
         tags = [{"name": t.name, "digest": t.digest, "pushedAt": t.pushed_at if t.pushed_at and t.pushed_at > 1.5e9 else None,
                  "build": by_tag.get(t.name)} for t in (img.tags if img else [])[:50]]
-        out.append({**it, "sourceRepo": img.source_repo if img else None, "tags": tags, "builds": builds})
+        out.append({**it, "linked": bool(buildrepos.rows_for(job.build_repos, it["ref"])), "tags": tags, "builds": builds})
     return out
 
 
@@ -1240,7 +1241,7 @@ def get_run(no: int, db: Session = Depends(get_db), scope: set[str] | None = Dep
     if job:
         j = job.to_dict()
         base.update(method=runner.method_label(j), playbook=j["playbook"], image=job.image, inventory=job.inventory)
-        built = githooks.build_for_tag(db, job.image, rec.tag, scope) if job.image else None
+        built = githooks.build_for_tag(db, job.build_repos, job.image, rec.tag, scope) if job.image else None
         base["build"] = built.to_dict() if built else None
     if rec.status in ("approval", "rejected"):  # never started: nothing to show yet
         return {**base, "live": False, "events": []}

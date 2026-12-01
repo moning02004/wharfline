@@ -1,0 +1,148 @@
+"""Build repos of a deploy job: which Git repo's CI builds which of the job's images.
+
+Job.build_repos is a list of rows:
+
+  url     the address as pasted, cut to the repo ("https://github.com/acme/web"); "" for rows migrated
+          from an owner/name whose host was never seen
+  repo    its path in lower case ("acme/web"). A build is the row's when its repo and its host (from url) are the
+          same; a row without an address can't compare hosts and takes any
+  branch  only this branch's builds; None: any
+  images  refs of the job's images its builds push. Empty: the job has no version to pick, the row covers all of it
+  on      "build": a successful build deploys; "tag": a pushed tag of those images does (builds are only shown)
+  check   nobody has said which images the repo builds: the job's auto-deploy waits until someone does
+
+An image no row covers deploys on its own pushed tags.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from urllib.parse import urlsplit
+
+Row = dict[str, Any]
+
+TRIGGERS = ("build", "tag")
+REPO_RE = re.compile(r"^[^/\s]+(/[^/\s]+)+$")  # owner/name, or group/subgroup/name on GitLab
+PAGE_RE = re.compile(r"/(?:-|src|tree|blob|actions|pulls|issues|commit|commits)(?:/.*)?$")  # a page inside the repo
+
+
+def parse_url(text: str) -> tuple[str, str] | None:
+    """(url, owner/name) of a pasted http(s) repo address; None when it isn't one. A login inside it is dropped."""
+    text = text.strip()
+    try:
+        u = urlsplit(text)
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or not host or len(text) > 500 or any(c.isspace() for c in text):
+        return None
+    path = PAGE_RE.sub("", u.path.rstrip("/")).strip("/")
+    if host in ("github.com", "www.github.com"):
+        path = "/".join(path.split("/")[:2])  # any other page of the repo: /releases, /settings/hooks, …
+    path = path.removesuffix(".git")
+    if not REPO_RE.match(path) or len(path) > 255:
+        return None
+    return f"{u.scheme}://{host}{f':{port}' if port else ''}/{path}", path.lower()
+
+
+def host_of(url: str | None) -> str:
+    """Lower-case host of an http(s) address, with its port unless it is the usual one; "" when there is none.
+    http and https are the same host."""
+    try:
+        u = urlsplit(url or "")
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or not host:
+        return ""
+    if host == "www.github.com":
+        host = "github.com"
+    return host if port in (None, {"http": 80, "https": 443}[u.scheme]) else f"{host}:{port}"
+
+
+def names(row: Row, repo: str, host: str) -> bool:
+    """Is this the row's repo? Both the host and the path must be the same."""
+    return row["repo"] == repo and host_of(row["url"]) in ("", host)
+
+
+def refs_of(image: str | None, extras: list[dict] | None) -> list[str]:
+    """Every image of a job once, the main one first."""
+    return list(dict.fromkeys([*([image] if image else []), *(x["ref"] for x in extras or [])]))
+
+
+def versions_of(image: str | None, extras: list[dict] | None) -> dict[str, set[str]]:
+    """Images by the variable their version comes from ("" = the main image). Images watched only (a tag written in
+    the file) have no version to pick, so they are left out."""
+    out: dict[str, set[str]] = {"": {image}} if image else {}
+    for x in extras or []:
+        if x.get("var"):
+            out.setdefault(x["var"], set()).add(x["ref"])
+    return out
+
+
+def pick_images(picked: list[str], on: str, image: str | None, extras: list[dict] | None) -> list[str]:
+    """The images a row covers, in the job's order. Picks one itself only when the job has just one; else ValueError."""
+    refs, versions = refs_of(image, extras), versions_of(image, extras)
+    if unknown := [r for r in picked if r not in refs]:
+        raise ValueError(f"{unknown[0]}은(는) 이 작업의 이미지가 아니에요.")
+    if not picked:
+        if len(refs) == 1:
+            return refs
+        if not versions:
+            return []
+        raise ValueError("이 레포가 빌드하는 이미지를 골라 주세요.")
+    for var, group in versions.items() if on == "build" else ():  # pushed tags deploy image by image anyway
+        if group & set(picked) and not group <= set(picked):
+            raise ValueError(f"{', '.join(sorted(group))}은(는) 같은 변수({var}_TAG)로 버전을 정해서 함께 골라야 해요.")
+    return [r for r in refs if r in picked]
+
+
+def refit(rows: list[Row] | None, image: str | None, extras: list[dict] | None) -> list[Row]:
+    """Rows kept while the job's images may have changed. A row that no longer says which images it builds needs a check."""
+    refs, out = refs_of(image, extras), []
+    for row in rows or []:
+        if not row["check"]:
+            try:
+                row = {**row, "images": pick_images([r for r in row["images"] if r in refs], row["on"], image, extras)}
+            except ValueError:
+                row = {**row, "images": [], "check": True}
+        out.append(row)
+    return out
+
+
+def paused(rows: list[Row] | None) -> bool:
+    return any(r["check"] for r in rows or [])
+
+
+def covers(row: Row, ref: str) -> bool:
+    return not row["check"] and (not row["images"] or ref in row["images"])
+
+
+def follows(row: Row, repo: str, host: str, branch: str | None) -> bool:
+    return names(row, repo, host) and (not row["branch"] or row["branch"] == branch)
+
+
+def rows_for(rows: list[Row] | None, ref: str) -> list[Row]:
+    return [r for r in rows or [] if covers(r, ref)]
+
+
+def deploys_on_build(rows: list[Row] | None, ref: str) -> bool:
+    """A build's success deploys this image, so its pushed tag alone must not (it would deploy twice)."""
+    return any(r["on"] == "build" for r in rows_for(rows, ref))
+
+
+def build_tags(rows: list[Row], image: str | None, default_tag: str, extras: list[dict] | None,
+               tag: str | None) -> tuple[str | None, dict[str, str]]:
+    """(main tag, {VAR: tag}) a successful build of these rows deploys; what is left out keeps the version running now.
+
+    Without a known tag (the build pushed only :latest) each covered image goes to its default tag.
+    """
+    def hit(ref: str) -> bool:
+        return any(covers(r, ref) for r in rows)
+
+    extra = {x["var"]: tag or x.get("defaultTag") or "latest" for x in extras or [] if x.get("var") and hit(x["ref"])}
+    if image:
+        return (tag or default_tag) if hit(image) else None, extra
+    # No main image: the run's tag is only its label, so it may name the build's tag when nothing else has a version.
+    return (tag if not versions_of(image, extras) else None), extra

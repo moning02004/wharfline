@@ -26,9 +26,9 @@ def hook_job(client, login):
     if existing:
         return existing
     inv = client.get("/api/inventory").json()[0]["name"]
-    job = client.post("/api/jobs", json=builtin_job("hook · demo", inv, f"{IMAGE}:v1.0.0", hook=True))
+    job = client.post("/api/jobs", json=builtin_job("hook · demo", inv, f"{IMAGE}:v1.0.0", hook=True,
+                                                      buildRepos=[{"url": f"https://git.example/{REPO}", "on": "tag"}]))
     assert job.status_code == 200, job.text
-    assert client.put("/api/images/source", json={"ref": IMAGE, "sourceRepo": REPO}).status_code == 200
     return job.json()
 
 
@@ -99,7 +99,7 @@ def test_job_page_lists_the_image_builds_and_tags(client, login, secret, hook_jo
     images = client.get(f"/api/jobs/{hook_job['id']}/images").json()
     assert [im["ref"] for im in images] == [IMAGE]
     im = images[0]
-    assert im["sourceRepo"] == REPO and im["var"] == ""
+    assert im["linked"] and im["var"] == ""
     assert any(b["runId"] == 7001 and b["active"] for b in im["builds"])  # 빌드 중
     tag = next(t for t in im["tags"] if t["name"] == "v1.0.1")  # pushed by build 5001 earlier
     assert tag["build"]["runId"] == 5001 and tag["pushedAt"]
@@ -115,18 +115,22 @@ def test_github_registry_package_records_tag(client, login, secret, hook_job):
     assert r["provider"] == "github" and r["tags"] == [f"{IMAGE}:v1.1.0"]
 
 
-def test_gitlab_pipeline_success_on_tag(client, login, secret, hook_job):
-    project = {"path_with_namespace": REPO, "web_url": f"https://gitlab.example/{REPO}", "default_branch": "main"}
+def test_gitlab_pipeline_success_on_tag(client, login, secret):
+    repo, image = "acme/lab-demo", "ghcr.io/acme/lab-demo"
+    inv = client.get("/api/inventory").json()[0]["name"]
+    job = client.post("/api/jobs", json=builtin_job("hook · gitlab", inv, f"{image}:v1.0.0", hook=True,
+                                                    buildRepos=[{"url": f"https://gitlab.example/{repo}", "on": "tag"}])).json()
+    project = {"path_with_namespace": repo, "web_url": f"https://gitlab.example/{repo}", "default_branch": "main"}
 
     def pipeline(status: str) -> dict:
         return {"object_kind": "pipeline", "project": project, "commit": {"title": "release"},
                 "object_attributes": {"id": 9001, "iid": 3, "ref": "v1.2.0", "tag": True, "sha": "fedcba9876", "status": status}}
 
     send_hook(client, secret, "Pipeline Hook", pipeline("running"), provider="gitlab")
-    assert _build(client, hook_job["id"])["status"] == "in_progress"
+    assert _build(client, job["id"])["status"] == "in_progress"
     r = send_hook(client, secret, "Pipeline Hook", pipeline("success"), provider="gitlab").json()
-    assert r["tags"] == [f"{IMAGE}:v1.2.0"]
-    b = _build(client, hook_job["id"])
+    assert r["tags"] == [f"{image}:v1.2.0"]
+    b = _build(client, job["id"])
     assert b["provider"] == "gitlab" and b["status"] == "success" and b["tag"] == "v1.2.0"
 
 
