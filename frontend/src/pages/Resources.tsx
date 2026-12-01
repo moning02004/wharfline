@@ -131,18 +131,33 @@ function StatusCheckCard() {
   const { toast } = useApp();
   const base = `${window.location.origin}/api/hooks/status`;
   const script = [
-    "# 이 프로젝트 폴더에서 실행해요. git 에 저장된 Gitea 로그인을 그대로 써요.",
+    "# 이 프로젝트 폴더에서 실행해요. git 에 저장된 로그인을 그대로 써요(어느 Git 서버든 같아요).",
+    'SHA="push 한 커밋의 전체 해시"',
+    'AFTER=""   # 처음에는 비우고, 다음부터는 바로 전 응답의 state',
     'REMOTE=$(git remote get-url origin)',
-    'HOST=$(echo "$REMOTE" | sed -E \'s#^(https?://|ssh://)?([^@/]*@)?([^/:]+).*#\\3#\')',
-    'REPO=$(echo "$REMOTE" | sed -E \'s#^(https?://|ssh://)?([^@/]*@)?[^/:]+(:[0-9]+)?[:/]##; s#\\.git$##\')',
-    'AUTH=$(printf "protocol=https\\nhost=%s\\n\\n" "$HOST" | GIT_TERMINAL_PROMPT=0 git credential fill | awk -F= \'/^username=/{u=$2} /^password=/{p=$2} END{printf "%s:%s", u, p}\' | base64 | tr -d "\\n")',
-    `curl -s -H "Authorization: Basic $AUTH" "${base}?repo=$REPO&sha=$(git rev-parse HEAD)&wait=55"`,
+    'case "$REMOTE" in',
+    '  http://*|https://*) LOGIN_URL=$REMOTE; REPO=$(echo "$REMOTE" | sed -E \'s#^(https?://)([^@/]*@)?#\\1#\');;',
+    '  ssh://*) REPO=$(echo "$REMOTE" | sed -E \'s#^ssh://([^@/]*@)?([^/:]+)(:[0-9]+)?/#https://\\2/#\'); LOGIN_URL=$REPO;;',
+    '  *) REPO=$(echo "$REMOTE" | sed -E \'s#^([^@/]*@)?([^:/]+):/?#https://\\2/#\'); LOGIN_URL=$REPO;;',
+    'esac',
+    'AUTH=$(printf "url=%s\\n\\n" "$LOGIN_URL" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk \'/^username=/{u=substr($0,10)} /^password=/{p=substr($0,10)} END{printf "%s:%s", u, p}\' | base64 | tr -d "\\n")',
+    `curl -sS -G -H "Authorization: Basic $AUTH" --data-urlencode "repo=$REPO" -d "sha=$SHA" -d "after=$AFTER" -d wait=50 "${base}"`,
   ].join("\n");
   const prompt = [
-    "push 한 뒤에는 배포가 끝났는지 확인해 줘.",
-    "아래 명령을 이 프로젝트 폴더에서 실행하고, 결과 JSON 의 done 이 true 가 될 때까지 다시 실행해(한 번에 최대 55초 기다려요).",
-    "끝나면 message 를 알려 주고, ok 가 true 면 links 의 주소를 열어 볼 수 있게 보여 줘. ok 가 false 면 build.url 이나 실패한 배포 번호를 알려 줘.",
-    "state 가 superseded 면 배포 실패가 아니야. 다른 버전이 대신 배포에 들어간 거니까 supersededBy 를 봐: sha 가 있으면 명령의 sha 를 그 커밋으로 바꿔 다시 확인하고, 없으면 supersededBy 의 배포 번호(no)와 status 를 알려 줘.",
+    "main 에 push 한 뒤에는 배포가 끝날 때까지 확인하면서, 단계가 바뀔 때마다 나에게 바로 알려 줘.",
+    "",
+    "1. push 한 커밋의 해시를 SHA 에 넣고 아래 명령을 이 프로젝트 폴더에서 실행해. 로그인 값(AUTH, LOGIN_URL)은 절대 출력하지 마.",
+    "2. 결과 JSON 의 message 를 고치거나 덧붙이지 말고 그대로 보여 줘. 바로 전에 보여 준 message 와 같으면 다시 보여 주지 마. state 가 no_build 일 때도 보여 주지 마.",
+    "3. done 이 false 면 AFTER 에 그 state 를 넣고 다시 실행해. 한 번에 최대 50초 기다려. 여러 번을 한 명령으로 묶어 반복하지 말고, 한 번 실행할 때마다 message 를 보여 줘.",
+    "4. done 이 true 면 끝내. state 가 waiting_approval 이면 message 를 보여 주고 거기서 멈춰.",
+    "5. no_build 가 5분 넘게 이어지면 멈추고, 저장소의 웹훅 설정과 Wharfline 작업의 빌드 레포 주소를 확인하라고 알려 줘. JSON 에 state 가 없으면 오류니까 detail 을 보여 주고 멈춰.",
+    "",
+    "정상이면 이 순서로 보여:",
+    "- 서버에 적용할 수 있게 빌드중이에요.",
+    "- 빌드가 완료되어 배포를 시작합니다.",
+    "- 배포가 완료되었습니다. (링크) 에 접속해서 확인해보세요.",
+    "",
+    "state 가 superseded 면 배포 실패가 아니야. message 를 보여 준 다음 supersededBy 를 봐: sha 가 있으면 SHA 를 그 커밋으로 바꾸고 AFTER 를 비워서 다시 확인하고, 없으면 supersededBy 의 배포 번호(no)와 status 를 알려 줘.",
     "state 가 partly_deployed 면 일부만 배포된 거야. deploys 의 images 에서 배포된 이미지와 대체된 이미지를 나눠서 알려 줘.",
     "",
     "```sh",
@@ -154,9 +169,9 @@ function StatusCheckCard() {
       <CardHeader title="배포 확인 주소" sub="push 한 커밋이 빌드되고 배포됐는지 알려 줘요" />
       <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-2 gap-x-8 gap-y-5 p-4">
         <div className="flex flex-col gap-3.5 min-w-0">
-          <Field label="주소" hint="Wharfline 계정은 필요 없어요. .env 업로드처럼 Gitea 로그인(Authorization 헤더)으로 확인하고, 그 저장소를 볼 수 있으면 돼요.">
+          <Field label="주소" hint="Wharfline 계정은 필요 없어요. 어느 Git 서버든 저장된 HTTPS git 로그인(Authorization 헤더)으로 그 저장소에 push할 수 있으면 돼요. 작업의 빌드 레포에 넣은 저장소만 확인할 수 있어요.">
             <div className="flex gap-1.5">
-              <Input mono readOnly value={`${base}?repo=https://git.example.com/owner/name&sha=<커밋>&wait=55`} aria-label="배포 확인 주소" />
+              <Input mono readOnly value={`${base}?repo=https://git.example.com/owner/name&sha=<커밋>&wait=50&after=`} aria-label="배포 확인 주소" />
               <Button icon="copy" onClick={() => copyText(base, toast)}>
                 복사
               </Button>
@@ -167,7 +182,8 @@ function StatusCheckCard() {
               <Mono>sha</Mono>는 커밋(앞 7자도 돼요), 없으면 <Mono>branch</Mono>의 최근 빌드, 둘 다 없으면 저장소의 최근 빌드를 봐요.
             </li>
             <li>
-              <Mono>wait</Mono>(초, 최대 55)를 주면 상태가 바뀔 때까지 기다렸다가 답해요.
+              <Mono>wait</Mono>(초, 최대 55)를 주면 상태가 바뀔 때까지 기다렸다가 답해요. <Mono>after</Mono>에 마지막으로 받은 <Mono>state</Mono>를 주면 그 사이에
+              바뀐 상태를 놓치지 않아요(처음에는 빈 값).
             </li>
             <li>
               <Mono>state</Mono>: 빌드 소식 없음 <Mono>no_build</Mono> → 빌드 중 <Mono>building</Mono> → 배포 대기 <Mono>waiting_deploy</Mono> ·
@@ -183,7 +199,7 @@ function StatusCheckCard() {
         </div>
         <Field
           label="Claude 앱에 붙여 넣을 안내"
-          hint="프로젝트의 CLAUDE.md 에 넣어 두면 push 할 때마다 배포가 끝났는지 확인하고 링크를 알려 줘요."
+          hint="프로젝트의 CLAUDE.md 에 넣어 두면 push 할 때마다 빌드 중 → 배포 시작 → 배포 완료를 차례로 알려 주고, 끝나면 링크를 보여 줘요."
           right={
             <Button size="sm" icon="copy" onClick={() => copyText(prompt, toast)}>
               복사

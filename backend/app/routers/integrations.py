@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import buildrepos, deploystatus, envhook, githooks
+from .. import buildrepos, deploystatus, envhook, gitauth, githooks
 from .. import models as m
 from .. import runner
 from .. import store as s
@@ -172,33 +172,38 @@ STATUS_WAIT_MAX = 55  # seconds a status call may hold the line (below common 60
 
 
 @hooks.get("/status")
-async def status_hook(request: Request, repo: str, sha: str | None = None, branch: str | None = None, wait: int = 0):
-    """Is my push built and deployed yet? (deploystatus.py) — signed in with the caller's Gitea login, like /env.
+async def status_hook(request: Request, repo: str, sha: str | None = None, branch: str | None = None, wait: int = 0,
+                      after: str | None = None):
+    """Is my push built and deployed yet? (deploystatus.py) — for anyone whose Git login may push to the repo, on any
+    Git server (gitauth.py). `repo` is its full address, and some job must have it as a build repo.
 
     `sha` picks the commit (a short SHA works), else `branch`'s newest build, else the repo's newest.
     `wait` (seconds, up to 55) holds the answer until the state changes or the wait ends, so a loop needs few calls.
+    `after` is the state the caller already knows (empty at first): any other state is answered at once, so a loop
+    misses none between two calls. Without it, the wait starts from the state now and a new build step ends it too.
     """
     addr = buildrepos.parse_url(repo)
-    repo = addr[1] if addr else repo.strip().removesuffix(".git")  # https://host/owner/name works too
-    if not envhook.REPO_RE.match(repo):
-        raise HTTPException(400, "repo 는 https://로 시작하는 저장소 주소나 owner/name 으로 보내 주세요.")
+    if not addr:
+        raise HTTPException(400, "repo 는 https://로 시작하는 저장소 주소 전체로 보내 주세요.")
     if sha is not None and not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha.strip()):
         raise HTTPException(400, "sha 는 커밋 해시(앞 4자 이상)로 보내 주세요.")
     auth = request.headers.get("authorization", "")
     if not auth:
-        raise HTTPException(401, "Gitea 로그인 정보(Authorization 헤더)가 필요해요.")
-    base = envhook.gitea_url()
-    if not base:
-        raise HTTPException(503, "이 Wharfline 에는 WHARFLINE_GITEA_URL 이 설정되지 않았어요.")
+        raise HTTPException(401, "Git 로그인 정보(Authorization 헤더)가 필요해요.")
+
+    def allowed() -> bool:
+        with SessionLocal() as db:
+            url = githooks.registered_address(db, addr[0])
+        return url is not None and gitauth.can_push(url, auth)
+
     try:
-        _, web = await asyncio.to_thread(envhook.check_access, base, auth, repo)
-    except envhook.Rejected as e:
-        raise HTTPException(e.status, e.detail) from e
-    # The login only proves access to the Gitea's own repo, never to one of the same name on another host.
-    asked, host = buildrepos.host_of(addr[0]) if addr else "", buildrepos.host_of(web)
-    if asked and host and asked != host:
-        raise HTTPException(400, f"{asked}의 저장소는 확인할 수 없어요. 이 Gitea 의 저장소 주소는 {web}이에요.")
-    host = host or asked
+        if not await asyncio.to_thread(allowed):
+            # The same answer either way: it doesn't tell which repos are registered here.
+            raise HTTPException(403, "배포 상태를 볼 수 없어요. 이 저장소 주소가 Wharfline 작업의 빌드 레포에 있는지, "
+                                     "git 로그인으로 이 저장소에 push할 수 있는지 확인해 주세요.")
+    except gitauth.Unreachable as e:
+        raise HTTPException(502, "Git 서버에 로그인을 확인하지 못했어요. Wharfline 서버에서 저장소 주소에 접속할 수 있는지 확인해 주세요.") from e
+    repo, host = addr[1], buildrepos.host_of(addr[0])
 
     def read() -> dict:
         with SessionLocal() as db:
@@ -206,12 +211,12 @@ async def status_hook(request: Request, repo: str, sha: str | None = None, branc
 
     out = await asyncio.to_thread(read)
     until = time.monotonic() + max(0, min(wait, STATUS_WAIT_MAX))
-    while not out["done"] and time.monotonic() < until:
+    while not out["done"] and time.monotonic() < until and (after is None or out["state"] == after):
         await asyncio.sleep(min(3, max(0.05, until - time.monotonic())))
         nxt = await asyncio.to_thread(read)
         changed = (nxt["state"], nxt["build"] and nxt["build"]["step"]) != (out["state"], out["build"] and out["build"]["step"])
         out = nxt
-        if changed:
+        if changed and after is None:
             break
     return out
 

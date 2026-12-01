@@ -1,6 +1,6 @@
 """Where a commit is on its way out: built? deployed? — for GET /api/hooks/status.
 
-Someone who pushed (often from a local Claude app, not a developer) asks with the repo and the commit,
+Someone who pushed (often from a local Claude app, not a developer) asks with the repo's address and the commit,
 and gets one `state` plus the links of the deployed service:
 
   no_build          no build of it reported yet (the Git host may not have called yet)
@@ -30,6 +30,7 @@ from . import buildrepos, githooks
 from . import models as m
 from . import runner
 
+STARTING = "빌드가 완료되어 배포를 시작합니다."  # queued and running read as one step
 WAIT_WINDOW = 600  # a successful build with nothing queued after this long deploys nothing
 RUN_DONE = {"ok": "ok", "bad": "failed", "cancel": "cancelled", "rejected": "rejected"}
 
@@ -114,9 +115,10 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
                     "sha": b.sha, "tag": b.tag, "url": b.url, "startedAt": b.started_at, "updatedAt": b.updated_at}
     label = f"빌드 #{b.run_number or b.run_id}"
     if b.active:
-        return done("building", f"{label} 진행 중이에요{f' ({b.step})' if b.step else ''}.", False)
+        return done("building", "서버에 적용할 수 있게 빌드중이에요.", False)  # the step is in build.step
     if b.status != "success":
-        return done("build_failed", f"{label}이(가) {'취소됐어요' if b.status == 'cancelled' else '실패했어요'}. 배포하지 않아요.", True)
+        what = {"cancelled": "빌드가 취소되어", "skipped": "빌드를 건너뛰어서"}.get(b.status, "빌드에 실패해서")
+        return done("build_failed", f"{what} 배포하지 않았어요.{f' {b.url} 에서 확인해보세요.' if b.url else ''}", True)
 
     names = {j.id: j for j in jobs}
     brought = _runs_of(db, b, jobs)
@@ -137,13 +139,13 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
     expected = [j for j in jobs if _deploys_automatically(j, b)]
     waiting = [j for j in expected if j.id in runner.pending and j.id not in all_jobs]
     if any(r.status == "run" for r in runs):
-        return done("deploying", f"{label} 성공. 배포 중이에요.", False)
+        return done("deploying", STARTING, False)
     if waiting or (not brought and expected and time.time() - b.updated_at < WAIT_WINDOW):
-        return done("waiting_deploy", f"{label} 성공. 곧 자동 배포가 시작돼요.", False)
+        return done("waiting_deploy", STARTING, False)
     if any(r.status == "approval" for r in runs):
-        return done("waiting_approval", f"{label} 성공. 배포가 Owner나 Admin의 승인을 기다려요.", False)
+        return done("waiting_approval", "빌드가 완료되었어요. Owner나 Admin이 승인하면 배포를 시작합니다.", False)
     if not brought:
-        return done("no_deploy", f"{label}은(는) 성공했지만 자동으로 배포하는 작업이 없어요.", True)
+        return done("no_deploy", "빌드는 완료되었지만 자동으로 배포하는 작업이 없어요.", True)
     bad = [r for r in runs if r.status != "ok"]
     if bad:
         return done("deploy_failed", "배포가 끝나지 못했어요: " + ", ".join(f"{r.job} #{r.no}" for r in bad), True)
@@ -154,4 +156,4 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
             return done("superseded", f"{label} 대신 {what}이(가) 배포에 들어갔어요({by['job']} #{by['no']}). 배포 실패는 아니에요.", True)
         return done("partly_deployed", f"{label}의 일부만 배포됐어요. 나머지는 {what}(으)로 대체됐어요({by['job']} #{by['no']}).", True)
     where = ", ".join(x["url"] for x in out["links"])
-    return done("deployed", f"배포가 끝났어요{f': {where}' if where else ''}.", True, True)
+    return done("deployed", f"배포가 완료되었습니다.{f' {where} 에 접속해서 확인해보세요.' if where else ''}", True, True)

@@ -344,6 +344,19 @@ def jobs_of_repo(db: Session, repo: str, host: str) -> list[m.Job]:
     return [j for j in jobs if any(buildrepos.names(r, repo, host) for r in j.build_repos)]
 
 
+def registered_address(db: Session, url: str) -> str | None:
+    """The address some job registered for this repo, None when there is none. A login is sent there, so https is
+    preferred, and an https address never turns into an http one."""
+    found = buildrepos.parse_url(url)
+    if not found:
+        return None
+    asked, repo = found
+    host = buildrepos.host_of(asked)
+    known = sorted({r["url"] for j in jobs_of_repo(db, repo, host) for r in j.build_repos
+                    if r["url"] and buildrepos.names(r, repo, host)}, key=lambda u: (not u.startswith("https://"), u))
+    return next((u for u in known if u.startswith("https://") or asked.startswith("http://")), None)
+
+
 def images_built_by(db: Session, repo: str, host: str) -> list[m.Image]:
     """Images some job says this repo builds."""
     refs = {ref for j in jobs_of_repo(db, repo, host) for r in j.build_repos

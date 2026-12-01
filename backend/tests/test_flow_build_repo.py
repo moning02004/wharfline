@@ -4,13 +4,13 @@ import time
 
 import pytest
 
-from app import envhook
+from app import gitauth
 from tests.conftest import DEPLOYER, OWNER, builtin_job, last_run_no, send_hook, set_session_cookie, wait_auto_run, wait_run
 
 REPO = "acme/follow-src"
 URL = f"https://git.example/{REPO}"
 IMAGE = "ghcr.io/acme/follow-app"
-GOOD = "Basic reader"
+GOOD = "Basic pusher"
 
 
 @pytest.fixture
@@ -25,20 +25,9 @@ def secret(client):
 
 
 @pytest.fixture
-def gitea(monkeypatch):
-    """A fake Gitea where `reader` may read (not push to) acme/follow-src."""
-
-    def fake_get(base, path, auth):
-        if auth != GOOD:
-            return 401, None
-        if path == "user":
-            return 200, {"login": "hong"}
-        if path == f"repos/{REPO}":
-            return 200, {"permissions": {"admin": False, "push": False, "pull": True}}
-        return 404, None
-
-    monkeypatch.setenv("WHARFLINE_GITEA_URL", "http://gitea:3000")
-    monkeypatch.setattr(envhook, "gitea_get", fake_get)
+def pusher(monkeypatch):
+    """The login GOOD may push to every registered repo, whatever server it is on."""
+    monkeypatch.setattr(gitauth, "can_push", lambda url, auth: auth == GOOD)
 
 
 def _job(client, name: str, **extra) -> dict:
@@ -160,19 +149,19 @@ def test_a_build_with_no_tag_redeploys_the_default_tag(client, login, secret):
     assert run["status"] == "ok" and run["tag"] == "v1.0.0"
 
 
-def test_status_follows_a_commit_from_build_to_deploy(client, login, secret, gitea):
+def test_status_follows_a_commit_from_build_to_deploy(client, login, secret, pusher):
     _job(client, "follow · status", hook=True, protected=False, buildRepos=[{"url": URL, "branch": "hotfix"}],
          links=[{"name": "테스트", "url": "https://status.domain.com"}])
     set_session_cookie(client, None)  # called from a terminal: no Wharfline session, the Gitea login instead
-    ask = lambda **q: client.get("/api/hooks/status", params={"repo": REPO, **q}, headers={"Authorization": GOOD})  # noqa: E731
+    ask = lambda **q: client.get("/api/hooks/status", params={"repo": URL, **q}, headers={"Authorization": GOOD})  # noqa: E731
 
-    assert client.get("/api/hooks/status", params={"repo": REPO}).status_code == 401
-    assert client.get("/api/hooks/status", params={"repo": REPO}, headers={"Authorization": "Basic nope"}).status_code == 401
-    assert client.get("/api/hooks/status", params={"repo": "acme/secret"}, headers={"Authorization": GOOD}).status_code == 404
+    assert client.get("/api/hooks/status", params={"repo": URL}).status_code == 401
+    assert client.get("/api/hooks/status", params={"repo": REPO}, headers={"Authorization": GOOD}).status_code == 400  # no host
+    nope = client.get("/api/hooks/status", params={"repo": URL}, headers={"Authorization": "Basic nope"})
+    unknown = client.get("/api/hooks/status", params={"repo": "https://git.example/acme/secret"}, headers={"Authorization": GOOD})
+    assert nope.status_code == unknown.status_code == 403 and nope.json() == unknown.json()  # doesn't tell what is registered
     assert ask(sha="not-a-sha").status_code == 400
 
-    full = client.get("/api/hooks/status", params={"repo": URL, "sha": "5eed5eed99"}, headers={"Authorization": GOOD})
-    assert full.status_code == 200 and full.json()["repo"] == REPO  # the whole address works too
     r = ask(sha="5eed5eed99")
     assert r.status_code == 200 and r.json()["state"] == "no_build" and not r.json()["done"]
 
@@ -439,27 +428,40 @@ def test_hosts_are_compared_without_scheme_and_usual_port():
     assert names({"url": "", "repo": "a/b"}, "a/b", "git.example")  # no address to compare
 
 
-def test_status_only_tells_about_the_giteas_own_repo(client, login, secret, monkeypatch):
-    def fake_get(base, path, auth):
-        return 200, {"login": "hong"} if path == "user" else {"html_url": "https://git.example/acme/mirror", "permissions": {"pull": True}}
-
-    monkeypatch.setenv("WHARFLINE_GITEA_URL", "http://gitea:3000")
-    monkeypatch.setattr(envhook, "gitea_get", fake_get)
+def test_status_keeps_the_same_name_on_two_hosts_apart(client, login, secret, monkeypatch):
     inv = client.get("/api/inventory").json()[0]["name"]
     r = client.post("/api/jobs", json=builtin_job("host · private", inv, "ghcr.io/acme/mirror:v1", links=[{"name": "", "url": "https://private.domain.com"}],
-                                                  buildRepos=[{"url": "https://github.com/acme/mirror"}]))
+                                                  buildRepos=[{"url": "https://github.com/Acme/mirror"}]))
     assert r.status_code == 200, r.text
     send_hook(client, secret, "workflow_run", _on("github.com", "acme/mirror", 8901, "in_progress"), provider="github")
+    asked: list[str] = []
+    monkeypatch.setattr(gitauth, "can_push", lambda url, auth: asked.append(url) or True)
     set_session_cookie(client, None)
 
     def ask(repo: str):
         return client.get("/api/hooks/status", params={"repo": repo}, headers={"Authorization": GOOD})
 
-    assert ask("https://github.com/acme/mirror").status_code == 400
-    for repo in ("acme/mirror", "https://git.example/acme/mirror"):
-        out = ask(repo).json()
-        assert out["state"] == "no_build" and out["jobs"] == [] and out["links"] == []
+    for repo in ("https://git.example/acme/mirror", "http://github.com.evil.example/acme/mirror", "https://github.com:8443/acme/mirror"):
+        assert ask(repo).status_code == 403
+    assert asked == []  # the login never leaves for an address nobody registered
+    assert ask("https://github.com/acme/mirror.git").json()["state"] == "building"
+    assert asked == ["https://github.com/Acme/mirror"]  # the registered address, not the request's
     login(OWNER)
+
+
+def test_a_login_is_not_sent_over_http_when_asked_for_https(client, login):
+    from app import githooks
+    from app.db import SessionLocal
+
+    _job(client, "host · http", buildRepos=[{"url": "http://plain.example/acme/plain"}])
+    with SessionLocal() as db:
+        assert githooks.registered_address(db, "https://plain.example/acme/plain") is None
+        assert githooks.registered_address(db, "http://plain.example/acme/plain") == "http://plain.example/acme/plain"
+        assert githooks.registered_address(db, "acme/plain") is None
+    _job(client, "host · https", buildRepos=[{"url": "https://plain.example/acme/plain"}])
+    with SessionLocal() as db:
+        for asked in ("https", "http"):
+            assert githooks.registered_address(db, f"{asked}://plain.example/acme/plain") == "https://plain.example/acme/plain"
 
 
 def test_saving_without_links_keeps_them(client, login):

@@ -139,13 +139,17 @@ Gitea(Forgejo), GitHub, GitLab의 CI가 이미지를 빌드하는 동안 배포 
 push 한 커밋이 빌드되고 배포됐는지 물어보는 주소예요. 로컬에서 Claude 앱으로 개발하는 사람이 push 한 뒤 "배포 끝났어?"를 확인하는 데 써요. 웹훅 화면의 **배포 확인 주소** 카드에 CLAUDE.md 에 넣을 안내가 있어요.
 
 ```
-GET /api/hooks/status?repo=https://git.example.com/ermore-org/ergo-ifdo&sha=<커밋>&wait=55
-Authorization: <Gitea 로그인: .env 업로드와 같아요>
+GET /api/hooks/status?repo=https://git.example.com/acme/web&sha=<커밋>&wait=50&after=<마지막으로 받은 state>
+Authorization: Basic <git에 저장된 로그인>
 ```
 
-- `repo`는 저장소 주소 전체나 `owner/name`이에요. 이 Gitea의 저장소만 확인할 수 있고, 다른 호스트의 같은 이름 저장소는 보여 주지 않아요.
-- 인증은 `.env 업로드`처럼 Gitea 로그인으로 해요. 그 저장소를 **볼 수만 있으면** 돼요(push 권한은 필요 없어요).
-- `sha`(앞 4자 이상)가 없으면 `branch`의 최근 빌드, 그것도 없으면 저장소의 최근 빌드를 봐요. `wait`(최대 55초)를 주면 상태가 바뀔 때까지 기다렸다 답해요.
+- `repo`는 `https://`부터 시작하는 저장소 주소 전체예요(`owner/name`만은 받지 않아요). 작업의 **빌드 레포**에 주소를 넣은 저장소만 확인할 수 있어요.
+- 로그인은 Git 서버 종류와 상관없이 **Git 표준 HTTP 프로토콜**로 확인해요. `git push`가 처음 보내는 요청(`<저장소>/info/refs?service=git-receive-pack`)을 보내서 **push할 수 있는 로그인인지** 봐요. 서비스마다 다른 API나 설정(`WHARFLINE_GITEA_URL` 등)은 쓰지 않아요. HTTP(S) push를 받는 서버여야 하고, backend가 빌드 레포 주소에 접속할 수 있어야 해요(아니면 502).
+- 로그인은 요청에 적힌 주소가 아니라 Owner/Admin이 **등록한 빌드 레포 주소로만** 보내요. 리다이렉트는 따라가지 않고, https로 물어본 로그인을 http로 보내지 않아요. 등록되지 않은 저장소와 push 권한이 없는 로그인은 똑같이 403이에요.
+- SSH로 push하는 사람도 확인에는 HTTPS git 로그인이 저장돼 있어야 해요. SSH 주소의 호스트가 웹 주소와 다르면 안내 명령의 `REPO`를 직접 적어 주세요.
+- 받은 로그인은 저장하거나 기록하지 않아요.
+- `message`는 사람에게 그대로 보여 주는 문구예요: "서버에 적용할 수 있게 빌드중이에요." → "빌드가 완료되어 배포를 시작합니다."(`waiting_deploy`, `deploying`) → "배포가 완료되었습니다. https://… 에 접속해서 확인해보세요."(링크가 없으면 앞 문장만).
+- `sha`(앞 4자 이상)가 없으면 `branch`의 최근 빌드, 그것도 없으면 저장소의 최근 빌드를 봐요. `wait`(최대 55초)를 주면 상태가 바뀔 때까지 기다렸다 답해요. `after`에 마지막으로 받은 `state`를 주면(처음에는 빈 값) 그와 다른 상태는 바로 답해서, 호출 사이에 바뀐 상태를 놓치지 않아요.
 - `state`: `no_build` → `building` → `waiting_deploy` / `waiting_approval` → `deploying` → `deployed`. 실패는 `build_failed`, `deploy_failed`, 자동 배포할 작업이 없으면 `no_deploy`. `done`이 true 면 더 바뀌지 않아요. `ok`는 배포까지 성공했는지예요.
 - `links`에는 작업 편집 → **링크**에 넣은 주소(배포한 작업의 것)가 와요. `deploys`에는 그 빌드가 들어간 실행(작업, 번호, 상태, 태그)이 오고, `images`에 이미지별 결과가 있어요.
 - 가까운 빌드는 한 번에 배포해요(약 20초, 앞선 배포가 돌고 있으면 끝날 때까지). 서로 다른 이미지를 바꾸는 빌드는 모두 그 배포의 결과를 받아요. 같은 버전을 바꾸는 빌드는 마지막에 들어온 것만 배포되고, 앞선 빌드는 `superseded`(`done: true`, `ok: false`)가 돼요. **배포 실패가 아니에요.** 이미지나 작업의 일부만 대체됐으면 `partly_deployed`예요.

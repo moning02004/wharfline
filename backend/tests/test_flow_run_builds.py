@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app import deploystatus, envhook, runner
+from app import deploystatus, gitauth, runner
 from tests.conftest import OWNER, builtin_job, last_run_no, send_hook, set_session_cookie, wait_run
 from tests.test_flow_build_repo import GOOD, _pkg, _row, secret  # noqa: F401
 
@@ -18,16 +18,12 @@ def batched(monkeypatch):
 
 @pytest.fixture
 def ask(client, login, monkeypatch):
-    """GET /api/hooks/status as someone who may read every repo of the Gitea at git.example."""
-    def fake_get(base, path, auth):
-        return 200, {"login": "hong"} if path == "user" else {"html_url": "https://git.example/" + path.removeprefix("repos/"), "permissions": {"pull": True}}
-
-    monkeypatch.setenv("WHARFLINE_GITEA_URL", "http://gitea:3000")
-    monkeypatch.setattr(envhook, "gitea_get", fake_get)
+    """GET /api/hooks/status as someone who may push to every registered repo."""
+    monkeypatch.setattr(gitauth, "can_push", lambda url, auth: auth == GOOD)
 
     def call(repo: str, sha: str) -> dict:
         set_session_cookie(client, None)
-        r = client.get("/api/hooks/status", params={"repo": repo, "sha": sha}, headers={"Authorization": GOOD})
+        r = client.get("/api/hooks/status", params={"repo": f"https://git.example/{repo}", "sha": sha}, headers={"Authorization": GOOD})
         assert r.status_code == 200, r.text
         login(OWNER)
         return r.json()
