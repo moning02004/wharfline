@@ -404,7 +404,7 @@ def mark_job(db: Session, job_id: str, status: str) -> None:
 
 def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str,
                status: str = "run", requested_by: str | None = None, extra_tags: dict[str, str] | None = None,
-               build_id: int | None = None) -> m.Run:
+               build_id: int | None = None, builds: list[dict[str, Any]] | None = None) -> m.Run:
     """Add the run row (not committed). Tags are pinned now, so an approval later deploys what was asked for."""
     no = db.scalar(select(m.run_no_seq.next_value()))
     tag = s.resolve_tag(s.image_of(db, job), requested_tag) if job.get("image") else "-"
@@ -418,6 +418,7 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
     db.add(rec)
     mark_job(db, job["id"], status)
     db.flush()
+    db.add_all(m.RunBuild(run_no=no, **b) for b in builds or [])
     return rec
 
 
@@ -484,17 +485,20 @@ def active_run(job_id: str) -> int | None:
 # Auto-deploys wait this long for more pushes before starting, so the images of one release
 # (backend and frontend pushed seconds apart) go out in a single run.
 AUTO_DELAY = float(os.environ.get("WHARFLINE_AUTO_DELAY", "20"))
-# job id -> {"tag": main image tag or None, "extra": {VAR: tag}, "task": asyncio.Task}
+# job id -> {"tag": main image tag or None, "extra": {VAR: tag}, "task": asyncio.Task,
+#            "brought": [(key, image ref, build id or None)] in the order they came (buildrepos.image_targets)}
 pending: dict[str, dict[str, Any]] = {}
 
 
 def queue_auto(job_id: str, main_tag: str | None, extra_tags: dict[str, str], build_id: int | None = None,
-               trigger: str = "새 이미지 push") -> None:
+               trigger: str = "새 이미지 push", targets: list[tuple[str, str]] | None = None) -> None:
     """Add a pushed tag to the job's next auto-deploy, which starts after AUTO_DELAY and after any run playing now.
 
-    `build_id`: the CI build this deploy comes from (the run keeps it, so /api/hooks/status can follow a commit).
+    `build_id`: the CI build this deploy comes from, `targets`: what it changes (buildrepos.image_targets). The run
+    keeps every build that went into it, so /api/hooks/status can follow each commit.
     """
-    p = pending.setdefault(job_id, {"tag": None, "extra": {}, "task": None, "build": None, "trigger": trigger})
+    p = pending.setdefault(job_id, {"tag": None, "extra": {}, "task": None, "build": None, "trigger": trigger, "brought": []})
+    p["brought"] += [(key, ref, build_id) for key, ref in targets or []]
     if main_tag:
         p["tag"] = main_tag
     p["extra"].update(extra_tags)
@@ -503,6 +507,20 @@ def queue_auto(job_id: str, main_tag: str | None, extra_tags: dict[str, str], bu
     p["trigger"] = trigger
     if p["task"] is None or p["task"].done():
         p["task"] = asyncio.get_running_loop().create_task(_auto_after(job_id))
+
+
+def run_builds(brought: list[tuple[str, str, int | None]]) -> list[dict[str, Any]]:
+    """RunBuild rows of a run: for each key the last build to bring it is deployed, the others were replaced."""
+    last = {key: build for key, _, build in brought}
+    out: dict[tuple[int, str], dict[str, Any]] = {}
+    for key, ref, build in brought:
+        if build is None:
+            continue
+        replaced = last[key] != build
+        row = out.setdefault((build, ref), {"build_id": build, "image": ref, "replaced": False, "replaced_by": None})
+        if replaced and not row["replaced"]:
+            row.update(replaced=True, replaced_by=last[key])
+    return list(out.values())
 
 
 async def _auto_after(job_id: str) -> None:
@@ -526,10 +544,11 @@ async def _auto_after(job_id: str) -> None:
             db.commit()
             return
         trigger = p.get("trigger") or "새 이미지 push"
+        builds = run_builds(p["brought"])
         if job.protected:
-            request_approval(db, j, j["targets"], main, trigger, None, extra_tags=p["extra"], build_id=p.get("build"))
+            request_approval(db, j, j["targets"], main, trigger, None, extra_tags=p["extra"], build_id=p.get("build"), builds=builds)
         else:
-            start_run(db, j, j["targets"], main, trigger, extra_tags=p["extra"], build_id=p.get("build"))
+            start_run(db, j, j["targets"], main, trigger, extra_tags=p["extra"], build_id=p.get("build"), builds=builds)
 
 
 async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, extra: dict[str, str]) -> list[str]:
@@ -548,16 +567,17 @@ async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, ext
 
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,
-              extra_tags: dict[str, str] | None = None, build_id: int | None = None) -> dict:
-    rec = create_run(db, job, groups, requested_tag, trigger, requested_by=requested_by, extra_tags=extra_tags, build_id=build_id)
+              extra_tags: dict[str, str] | None = None, build_id: int | None = None, builds: list[dict[str, Any]] | None = None) -> dict:
+    rec = create_run(db, job, groups, requested_tag, trigger, requested_by=requested_by, extra_tags=extra_tags, build_id=build_id, builds=builds)
     return launch(db, rec, job, groups, requested_tag)
 
 
 def request_approval(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None,
-                     extra_tags: dict[str, str] | None = None, build_id: int | None = None) -> dict:
+                     extra_tags: dict[str, str] | None = None, build_id: int | None = None,
+                     builds: list[dict[str, Any]] | None = None) -> dict:
     """A protected job asked to run without the right to: a run waiting for an Owner/Admin. Commits."""
     rec = create_run(db, job, groups, requested_tag, trigger, status="approval", requested_by=requested_by, extra_tags=extra_tags,
-                     build_id=build_id)
+                     build_id=build_id, builds=builds)
     s.log_act(db, "배포 승인 요청", f"{job['name']} #{rec.no} · {rec.tag}", "warn")
     db.commit()
     notify.notify_run(db, rec.no, "approval")

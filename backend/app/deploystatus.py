@@ -11,7 +11,11 @@ and gets one `state` plus the links of the deployed service:
   deploying         the deploy runs
   deployed          every deploy it started succeeded                             (done, ok)
   deploy_failed     a deploy failed, was cancelled or rejected                    (done)
+  superseded        another build's version was deployed instead; not a failure   (done, see supersededBy)
+  partly_deployed   only some of its images or jobs were deployed, the others were superseded  (done)
   no_deploy         built, but no job deploys it automatically                    (done)
+
+`deploys[].images` says what happened to each image the build brought.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import buildrepos, githooks
@@ -50,17 +54,37 @@ def _find_build(db: Session, repo: str, host: str, sha: str | None, branch: str 
     return db.scalar(q.order_by(m.Build.started_at.desc(), m.Build.id.desc()).limit(1))
 
 
-def _runs_of(db: Session, b: m.Build, jobs: list[m.Job]) -> list[m.Run]:
-    """Runs this build started: those that keep its id, and (made before runs kept it) auto-deploys of its tag after it."""
-    cond = [m.Run.build_id == b.id]
-    if b.tag and jobs:
-        cond.append((m.Run.build_id.is_(None)) & (m.Run.tag == b.tag) & (m.Run.job_id.in_([j.id for j in jobs]))
-                    & (m.Run.started_at >= b.started_at) & (m.Run.requested_by.is_(None)))
-    runs = db.scalars(select(m.Run).where(or_(*cond)).order_by(m.Run.no.desc())).all()
-    latest: dict[str, m.Run] = {}
-    for r in runs:  # newest first: one per job
-        latest.setdefault(r.job_id, r)
-    return list(latest.values())
+def _runs_of(db: Session, b: m.Build, jobs: list[m.Job]) -> list[tuple[m.Run, list[m.RunBuild]]]:
+    """Runs this build went into, newest first, each with the images it brought. An image brought to several runs
+    of a job counts in the newest one."""
+    found = db.execute(select(m.Run, m.RunBuild).join(m.RunBuild, m.RunBuild.run_no == m.Run.no)
+                       .where(m.RunBuild.build_id == b.id).order_by(m.Run.no.desc(), m.RunBuild.id)).all()
+    seen: set[tuple[str, str]] = set()
+    out: dict[int, tuple[m.Run, list[m.RunBuild]]] = {}
+    for run, part in found:
+        if (run.job_id, part.image) not in seen:
+            seen.add((run.job_id, part.image))
+            out.setdefault(run.no, (run, []))[1].append(part)
+    if b.tag and jobs:  # made before runs kept their build: auto-deploys of its tag after it
+        known = {run.job_id for run, _ in found}
+        older = db.scalars(select(m.Run).where(
+            m.Run.build_id.is_(None), m.Run.tag == b.tag, m.Run.job_id.in_([j.id for j in jobs if j.id not in known]),
+            m.Run.started_at >= b.started_at, m.Run.requested_by.is_(None)).order_by(m.Run.no.desc()))
+        for run in older:
+            if run.job_id not in known:
+                known.add(run.job_id)
+                out[run.no] = (run, [m.RunBuild(run_no=run.no, build_id=b.id, image="", replaced=False)])
+    return sorted(out.values(), key=lambda x: x[0].no, reverse=True)
+
+
+def _superseded_by(db: Session, b: m.Build, run: m.Run, part: m.RunBuild) -> dict[str, Any]:
+    """The run that deployed another version of the image, and the build it came from. Only a build of the same repo
+    is named: the caller's access to any other repo was never checked."""
+    by = db.get(m.Build, part.replaced_by) if part.replaced_by else None
+    if by and (by.repo, by.host) != (b.repo, b.host):
+        by = None
+    return {"number": (by.run_number or by.run_id) if by else None, "sha": by.sha if by else None, "branch": by.branch if by else None,
+            "url": by.url if by else None, "job": run.job, "jobId": run.job_id, "no": run.no, "status": RUN_DONE.get(run.status, run.status)}
 
 
 def links_of(jobs: list[m.Job]) -> list[dict[str, str]]:
@@ -77,7 +101,7 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
     repo, sha = repo.lower(), (sha or "").strip().lower() or None
     b = _find_build(db, repo, host, sha, branch)
     jobs = githooks.jobs_of_repo(db, repo, host or (b.host if b else ""))
-    out: dict[str, Any] = {"repo": repo, "sha": sha, "build": None, "deploys": [], "links": links_of(jobs),
+    out: dict[str, Any] = {"repo": repo, "sha": sha, "build": None, "deploys": [], "supersededBy": None, "links": links_of(jobs),
                            "jobs": [{"id": j.id, "name": j.name, "autoDeploy": j.hook} for j in jobs]}
 
     def done(state: str, message: str, finished: bool, ok: bool = False) -> dict[str, Any]:
@@ -95,25 +119,39 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
         return done("build_failed", f"{label}이(가) {'취소됐어요' if b.status == 'cancelled' else '실패했어요'}. 배포하지 않아요.", True)
 
     names = {j.id: j for j in jobs}
-    runs = _runs_of(db, b, jobs)
-    out["deploys"] = [{"job": r.job, "jobId": r.job_id, "no": r.no, "status": RUN_DONE.get(r.status, r.status), "tag": r.tag,
-                       "startedAt": r.started_at, "links": [dict(x) for x in (names[r.job_id].links if r.job_id in names else None) or []]}
-                      for r in runs]
-    deployed_jobs = [names[r.job_id] for r in runs if r.job_id in names]
+    brought = _runs_of(db, b, jobs)
+    for r, images in brought:
+        parts = [{"image": x.image, "status": "superseded" if x.replaced else RUN_DONE.get(r.status, r.status),
+                  "supersededBy": _superseded_by(db, b, r, x) if x.replaced else None} for x in images]
+        out["deploys"].append({
+            "job": r.job, "jobId": r.job_id, "no": r.no, "tag": r.tag, "startedAt": r.started_at, "images": parts,
+            "status": "superseded" if all(x.replaced for x in images) else RUN_DONE.get(r.status, r.status),
+            "links": [dict(x) for x in (names[r.job_id].links if r.job_id in names else None) or []]})
+    replaced = [x for d in out["deploys"] for x in d["images"] if x["supersededBy"]]
+    # From here on only the runs that deployed something of this build count.
+    all_jobs = {r.job_id for r, _ in brought}
+    runs = [r for r, images in brought if not all(x.replaced for x in images)]
+    deployed_jobs = [names[j] for j in dict.fromkeys(r.job_id for r in runs) if j in names]
     if deployed_jobs:
         out["links"] = links_of(deployed_jobs)
     expected = [j for j in jobs if _deploys_automatically(j, b)]
-    waiting = [j for j in expected if j.id in runner.pending and j.id not in {r.job_id for r in runs}]
+    waiting = [j for j in expected if j.id in runner.pending and j.id not in all_jobs]
     if any(r.status == "run" for r in runs):
         return done("deploying", f"{label} 성공. 배포 중이에요.", False)
-    if waiting or (not runs and expected and time.time() - b.updated_at < WAIT_WINDOW):
+    if waiting or (not brought and expected and time.time() - b.updated_at < WAIT_WINDOW):
         return done("waiting_deploy", f"{label} 성공. 곧 자동 배포가 시작돼요.", False)
     if any(r.status == "approval" for r in runs):
         return done("waiting_approval", f"{label} 성공. 배포가 Owner나 Admin의 승인을 기다려요.", False)
-    if not runs:
+    if not brought:
         return done("no_deploy", f"{label}은(는) 성공했지만 자동으로 배포하는 작업이 없어요.", True)
     bad = [r for r in runs if r.status != "ok"]
     if bad:
         return done("deploy_failed", "배포가 끝나지 못했어요: " + ", ".join(f"{r.job} #{r.no}" for r in bad), True)
+    if replaced:
+        by = out["supersededBy"] = replaced[0]["supersededBy"]
+        what = f"빌드 #{by['number']}" if by["number"] else "다른 버전"
+        if not runs:
+            return done("superseded", f"{label} 대신 {what}이(가) 배포에 들어갔어요({by['job']} #{by['no']}). 배포 실패는 아니에요.", True)
+        return done("partly_deployed", f"{label}의 일부만 배포됐어요. 나머지는 {what}(으)로 대체됐어요({by['job']} #{by['no']}).", True)
     where = ", ".join(x["url"] for x in out["links"])
     return done("deployed", f"배포가 끝났어요{f': {where}' if where else ''}.", True, True)

@@ -146,3 +146,23 @@ def build_tags(rows: list[Row], image: str | None, default_tag: str, extras: lis
         return (tag or default_tag) if hit(image) else None, extra
     # No main image: the run's tag is only its label, so it may name the build's tag when nothing else has a version.
     return (tag if not versions_of(image, extras) else None), extra
+
+
+def image_targets(ref: str, image: str | None, extras: list[dict] | None) -> list[tuple[str, str]]:
+    """What a new version of an image changes, as (key, ref). Of two builds that change the same key in one run,
+    only the later one is deployed. Images that share a version variable share its key."""
+    keys = [f"var:{var}" for var, refs in versions_of(image, extras).items() if ref in refs]
+    if not keys or any(x["ref"] == ref and not x.get("var") for x in extras or []):
+        keys.append(f"image:{ref}")  # the file writes its tag: a deploy takes the newest push of it
+    return [(key, ref) for key in keys]
+
+
+def build_targets(rows: list[Row], image: str | None, extras: list[dict] | None) -> list[tuple[str, str]]:
+    """image_targets of everything a build of these rows brings. A row that names no image stands for its repo."""
+    out: list[tuple[str, str]] = []
+    for r in rows:
+        if r["images"]:
+            out += [t for ref in r["images"] for t in image_targets(ref, image, extras)]
+        else:
+            out.append((f"repo:{host_of(r['url'])}/{r['repo']}", ""))
+    return list(dict.fromkeys(out))

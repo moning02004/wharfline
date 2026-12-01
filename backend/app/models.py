@@ -415,7 +415,7 @@ class Run(Base):
     files_ver: Mapped[int | None] = mapped_column(Integer)  # file bundle version this run deployed
     decided_by: Mapped[str | None] = mapped_column(String(255))  # member email of who approved or rejected
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    build_id: Mapped[int | None] = mapped_column(Integer, index=True)  # the CI build whose success started this auto-deploy
+    build_id: Mapped[int | None] = mapped_column(Integer, index=True)  # the last CI build that went into this auto-deploy (all of them: RunBuild)
 
     def to_dict(self) -> dict[str, Any]:
         d = {"no": self.no, "job": self.job, "jobId": self.job_id, "target": self.target, "tag": self.tag,
@@ -426,6 +426,19 @@ class Run(Base):
         if self.steps:
             d["steps"] = self.steps
         return d
+
+
+class RunBuild(Base):
+    """An image a build brought to a run. Builds close together share one run (runner.queue_auto)."""
+
+    __tablename__ = "run_builds"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_no: Mapped[int] = mapped_column(ForeignKey("runs.no", ondelete="CASCADE"), index=True)
+    build_id: Mapped[int] = mapped_column(ForeignKey("builds.id", ondelete="CASCADE"), index=True)
+    image: Mapped[str] = mapped_column(String(512), default="", server_default="")  # ref; "" = the whole job, or not known
+    # The run deployed another build's version of the image instead. replaced_by: that build, None when it isn't known.
+    replaced: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    replaced_by: Mapped[int | None] = mapped_column(ForeignKey("builds.id", ondelete="SET NULL"))
 
 
 class Activity(Base):

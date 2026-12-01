@@ -147,7 +147,9 @@ Authorization: <Gitea 로그인: .env 업로드와 같아요>
 - 인증은 `.env 업로드`처럼 Gitea 로그인으로 해요. 그 저장소를 **볼 수만 있으면** 돼요(push 권한은 필요 없어요).
 - `sha`(앞 4자 이상)가 없으면 `branch`의 최근 빌드, 그것도 없으면 저장소의 최근 빌드를 봐요. `wait`(최대 55초)를 주면 상태가 바뀔 때까지 기다렸다 답해요.
 - `state`: `no_build` → `building` → `waiting_deploy` / `waiting_approval` → `deploying` → `deployed`. 실패는 `build_failed`, `deploy_failed`, 자동 배포할 작업이 없으면 `no_deploy`. `done`이 true 면 더 바뀌지 않아요. `ok`는 배포까지 성공했는지예요.
-- `links`에는 작업 편집 → **링크**에 넣은 주소(배포한 작업의 것)가 와요. `deploys`에는 그 빌드가 시작한 실행(작업, 번호, 상태, 태그)이 와요.
+- `links`에는 작업 편집 → **링크**에 넣은 주소(배포한 작업의 것)가 와요. `deploys`에는 그 빌드가 들어간 실행(작업, 번호, 상태, 태그)이 오고, `images`에 이미지별 결과가 있어요.
+- 가까운 빌드는 한 번에 배포해요(약 20초, 앞선 배포가 돌고 있으면 끝날 때까지). 서로 다른 이미지를 바꾸는 빌드는 모두 그 배포의 결과를 받아요. 같은 버전을 바꾸는 빌드는 마지막에 들어온 것만 배포되고, 앞선 빌드는 `superseded`(`done: true`, `ok: false`)가 돼요. **배포 실패가 아니에요.** 이미지나 작업의 일부만 대체됐으면 `partly_deployed`예요.
+- `supersededBy`에는 대신 배포에 들어간 빌드(`number`, `sha`, `branch`, `url`)와 그 실행(`job`, `no`, `status`)이 와요. 다른 저장소의 빌드이거나 어느 빌드인지 모르면 빌드 정보는 `null`이에요. 여러 개면 첫 번째이고, 전체는 `deploys[].images[].supersededBy`에 있어요.
 
 - 보낸 곳은 헤더로 알아봐요(`X-Gitea-Event`, `X-GitHub-Event`, `X-Gitlab-Event`). Gitea·GitHub는 HMAC-SHA256 서명(`X-Gitea-Signature`, `X-Hub-Signature-256`), GitLab은 `X-Gitlab-Token`이 맞아야만 받아요. 비밀값이 없으면 503, 틀리면 401이에요.
 - GitLab은 이미지 푸시 알림이 없어서 파이프라인 성공으로 새 태그를 알아요. Git 태그 파이프라인은 그 태그, 기본 브랜치는 커밋 SHA 앞 8자리(`CI_COMMIT_SHORT_SHA`)예요. 레포의 `.gitlab-ci.yml`과 같은 규칙이에요.

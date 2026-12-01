@@ -142,6 +142,8 @@ function StatusCheckCard() {
     "push 한 뒤에는 배포가 끝났는지 확인해 줘.",
     "아래 명령을 이 프로젝트 폴더에서 실행하고, 결과 JSON 의 done 이 true 가 될 때까지 다시 실행해(한 번에 최대 55초 기다려요).",
     "끝나면 message 를 알려 주고, ok 가 true 면 links 의 주소를 열어 볼 수 있게 보여 줘. ok 가 false 면 build.url 이나 실패한 배포 번호를 알려 줘.",
+    "state 가 superseded 면 배포 실패가 아니야. 다른 버전이 대신 배포에 들어간 거니까 supersededBy 를 봐: sha 가 있으면 명령의 sha 를 그 커밋으로 바꿔 다시 확인하고, 없으면 supersededBy 의 배포 번호(no)와 status 를 알려 줘.",
+    "state 가 partly_deployed 면 일부만 배포된 거야. deploys 의 images 에서 배포된 이미지와 대체된 이미지를 나눠서 알려 줘.",
     "",
     "```sh",
     script,
@@ -171,6 +173,8 @@ function StatusCheckCard() {
               <Mono>state</Mono>: 빌드 소식 없음 <Mono>no_build</Mono> → 빌드 중 <Mono>building</Mono> → 배포 대기 <Mono>waiting_deploy</Mono> ·
               승인 대기 <Mono>waiting_approval</Mono> → 배포 중 <Mono>deploying</Mono> → 끝 <Mono>deployed</Mono>. 실패면{" "}
               <Mono>build_failed</Mono>·<Mono>deploy_failed</Mono>, 자동 배포할 작업이 없으면 <Mono>no_deploy</Mono>.
+              다른 빌드로 대체됐으면 <Mono>superseded</Mono>(실패가 아니에요), 일부 이미지만 대체됐으면 <Mono>partly_deployed</Mono>이고
+              무엇이 대신했는지는 <Mono>supersededBy</Mono>에 있어요.
             </li>
             <li>
               배포가 끝나면 그 작업의 <B>링크</B>(작업 편집 → 링크)를 <Mono>links</Mono>로 돌려줘요.

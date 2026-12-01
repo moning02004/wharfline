@@ -50,7 +50,8 @@ def auto_deploy(db: Session, released: list[tuple[m.Image, str]]) -> list[str]:
             built = githooks.build_for_tag(db, job.build_repos, img.ref, tag)
             # A named image gets the new tag; a watched-only one (written tag in the file) just redeploys.
             extra = {x["var"]: tag for x in job.extra_images or [] if x["ref"] == img.ref and x["var"]}
-            runner.queue_auto(job.id, tag if job.image == img.ref else None, extra, built.id if built else None)
+            runner.queue_auto(job.id, tag if job.image == img.ref else None, extra, built.id if built else None,
+                              targets=buildrepos.image_targets(img.ref, job.image, job.extra_images))
             if job.name not in queued:
                 queued.append(job.name)
                 s.log_act(db, "자동 배포 예약", f"{job.name} · {img.ref}:{tag}")
@@ -78,7 +79,8 @@ def auto_deploy_build(db: Session, b: m.Build) -> list[str]:
             s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {b.repo} #{b.run_number or b.run_id} 태그 {b.tag}가 규칙에 안 맞아요", "warn")
             continue
         tag, extra = buildrepos.build_tags(rows, job.image, job.default_tag, job.extra_images, b.tag)
-        runner.queue_auto(job.id, tag, extra, b.id, f"빌드 성공 #{b.run_number or b.run_id}")
+        runner.queue_auto(job.id, tag, extra, b.id, f"빌드 성공 #{b.run_number or b.run_id}",
+                          targets=buildrepos.build_targets(rows, job.image, job.extra_images))
         queued.append(job.name)
         what = ", ".join(([tag] if tag else []) + [f"{k}={v}" for k, v in extra.items()])
         s.log_act(db, "자동 배포 예약", f"{job.name} · {b.repo} #{b.run_number or b.run_id}{f' → {what}' if what else ''}")
