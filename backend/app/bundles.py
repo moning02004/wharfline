@@ -387,6 +387,61 @@ def split_image(value: str) -> tuple[str, str | None]:
     return (value[:colon], value[colon + 1:]) if colon >= 0 else (value, None)
 
 
+def image_services(files: list[dict]) -> dict[str, list[str]]:
+    """The services of compose / Kubernetes files that run each image whose version is picked at deploy time, by
+    "<ref>|<variable>" (file_images: "" for ${IMAGE_TAG}, else the variable without _TAG). Compose services by name,
+    Kubernetes ones by the workload's metadata.name; each once, in file order. The deploy dialog names versions so."""
+    import yaml
+
+    out: dict[str, list[str]] = {}
+
+    def add(value: object, service: str) -> None:
+        if not isinstance(value, str) or "@" in value:
+            return
+        ref, tag = split_image(value.strip())
+        m = TAG_VAR.match(tag or "")
+        if "${" in ref or not m:
+            return
+        try:
+            from .store import parse_image
+
+            ref = parse_image(ref)[0]
+        except Exception:  # noqa: BLE001 - not an image name Wharfline can track
+            return
+        var = "" if m.group(1) == "IMAGE_TAG" else re.sub(r"_TAG$", "", m.group(1))
+        names = out.setdefault(f"{ref}|{var}", [])
+        if service and service not in names:
+            names.append(service)
+
+    def containers(node: object) -> list:
+        """Containers anywhere under a workload's spec (Deployment, StatefulSet, Job, CronJob …)."""
+        if isinstance(node, dict):
+            found = node.get("containers") if isinstance(node.get("containers"), list) else []
+            return found + [c for k, v in node.items() if k != "containers" for c in containers(v)]
+        return [c for v in node for c in containers(v)] if isinstance(node, list) else []
+
+    for f in files:
+        if not str(f.get("path", "")).lower().endswith((".yml", ".yaml")):
+            continue
+        try:
+            docs = list(yaml.safe_load_all(f.get("content") or ""))
+        except yaml.YAMLError:
+            continue
+        for doc in docs:
+            if not isinstance(doc, dict):
+                continue
+            if isinstance(doc.get("services"), dict):
+                for name, svc in doc["services"].items():
+                    if isinstance(svc, dict):
+                        add(svc.get("image"), str(name))
+            elif isinstance(doc.get("spec"), dict):
+                name = str((doc.get("metadata") or {}).get("name") or "") if isinstance(doc.get("metadata"), dict) else ""
+                for c in containers(doc["spec"]):
+                    if isinstance(c, dict):
+                        add(c.get("image"), name or str(c.get("name") or ""))
+    return {k: v for k, v in out.items() if v}
+
+
 def file_images(files: list[dict]) -> list[dict]:
     """Images named on `image:` lines of compose / Kubernetes files.
 

@@ -147,6 +147,8 @@ export interface Job {
   filesVer: number | null;
   /** Watched images besides the main one: $VAR_IMAGE, $VAR_TAG, $VAR_IMAGE_REF. */
   extraImages: ExtraImage[];
+  /** Services of the job's compose / Kubernetes files that run each image, by "<ref>|<variable>" ("" for the main one). */
+  imageServices?: Record<string, string[]>;
   inventory: string;
   targets: string[];
   env: string;
@@ -255,6 +257,8 @@ export interface ExtraImage {
   build?: Build | null;
   /** Watched only (no variable): the tag written in the file. */
   literal?: string | null;
+  /** The variable the file reads for the tag when it isn't <var>_TAG (e.g. APP_VERSION). */
+  tagVar?: string;
 }
 
 export interface BundleFile {

@@ -352,8 +352,7 @@ function ConfirmRun({
             <div className="rounded-xl border border-line overflow-hidden divide-y divide-line">
               {hasImage && (
                 <VersionRow
-                  name={imageName(job.image!)}
-                  imageRef={job.image!}
+                  {...rowName(job, job.image!, "", imageName(job.image!))}
                   now={mainNow}
                   badge={badge(resolved, mainNow, latestTag)}
                   error={!tagOk ? "태그는 영문, 숫자, 점(.), 밑줄(_), 하이픈(-)만 쓸 수 있어요." : undefined}
@@ -409,15 +408,14 @@ function ConfirmRun({
               )}
               {extras.map((x) => {
                 const k = `${x.ref}|${x.var}`;
-                const name = x.var && extras.filter((o) => o.var === x.var).length === 1 ? x.var.replace(/_TAG$/, "").toLowerCase() : imageName(x.ref);
+                const fallback = x.var && extras.filter((o) => o.var === x.var).length === 1 ? x.var.replace(/_TAG$/, "").toLowerCase() : imageName(x.ref);
                 const build = jobBuilds?.[x.var || x.ref];
                 if (!x.var) return null; // a fixed tag in the file: nothing to pick
                 const now = extraNow(x);
                 return (
                   <VersionRow
                     key={k}
-                    name={name}
-                    imageRef={x.ref}
+                    {...rowName(job, x.ref, x.var, fallback, x.tagVar)}
                     build={build?.active ? build : undefined}
                     now={now}
                     badge={badge(extraTags[x.var], now, x.latestTag)}
@@ -552,11 +550,23 @@ function imageName(ref: string) {
   return ref.slice(ref.lastIndexOf("/") + 1);
 }
 
-function RowTitle({ name, imageRef, build, now }: { name: string; imageRef: string; build?: Build; now?: string | null }) {
+/** How a version row is named: the services that run the image, else the variable or the image's short name. */
+function rowName(job: Job, ref: string, v: string, fallback: string, tagVar?: string): { name: string; about: string } {
+  const services = job.imageServices?.[`${ref}|${v}`] ?? [];
+  const variable = `$${tagVar || (v ? `${v}_TAG` : "IMAGE_TAG")}`;
+  return {
+    name: services.length ? services.join(", ") : fallback,
+    about: [`이미지 ${ref}`, `버전 변수 ${variable}`, ...(services.length ? [`서비스 ${services.join(", ")}`] : [])].join("\n"),
+  };
+}
+
+function RowTitle({ name, about, build, now }: { name: string; about: string; build?: Build; now?: string | null }) {
   return (
     <span className="flex items-center gap-1.5 min-w-0">
-      <span className="text-[13.5px] font-medium truncate">{name}</span>
-      <span title={imageRef} role="img" aria-label={`이미지 ${imageRef}`} className="inline-flex text-faint hover:text-muted cursor-help flex-none">
+      <span className="text-[13.5px] font-medium truncate" title={name}>
+        {name}
+      </span>
+      <span title={about} role="img" aria-label={about.replace(/\n/g, ", ")} className="inline-flex text-faint hover:text-muted cursor-help flex-none">
         <Icon name="info" className="size-3.5" />
       </span>
       {now && <span className="ml-1 text-[11.5px] text-muted whitespace-nowrap font-mono" title="지금 떠 있는 버전">{now}</span>}
@@ -568,7 +578,7 @@ function RowTitle({ name, imageRef, build, now }: { name: string; imageRef: stri
 /** One image in the deploy dialog: name and what runs now, then the version to deploy (a picker) with a badge. */
 function VersionRow({
   name,
-  imageRef,
+  about,
   build,
   now,
   badge,
@@ -576,7 +586,7 @@ function VersionRow({
   children,
 }: {
   name: string;
-  imageRef: string;
+  about: string;
   build?: Build;
   now: string | null;
   badge: React.ReactNode;
@@ -585,7 +595,7 @@ function VersionRow({
 }) {
   return (
     <div className="px-3.5 py-3 flex flex-col gap-1.5">
-      <RowTitle name={name} imageRef={imageRef} build={build} now={now} />
+      <RowTitle name={name} about={about} build={build} now={now} />
       <div className="flex items-center gap-2 min-w-0">
         <div className="w-[300px] max-w-full min-w-0">{children}</div>
         {badge}

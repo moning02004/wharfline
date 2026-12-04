@@ -49,6 +49,8 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
         "prevTag": s.prev_tag(db, j, img),
         "build": githooks.worth_showing(githooks.job_build(db, job, scope)),
         "extraImages": [extra_view(db, job, x, scope) for x in job.extra_images or []],
+        # The services of the job's files that run each image, by "<ref>|<variable>", to name the versions with.
+        "imageServices": bundles.image_services(job.files or []),
         "canEdit": s.can_edit(who, job),
         # Who made the job: their name, or the email when the account is gone; None for jobs made before this was kept.
         "createdByName": (maker.name if (maker := db.get(m.Member, job.created_by)) else job.created_by) if job.created_by else None,
