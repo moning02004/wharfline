@@ -335,17 +335,42 @@ ENV_MAX_VALUE = 32 * 1024
 ENV_MAX_TEXT = 512 * 1024
 
 
+INLINE_COMMENT = re.compile(r"\s#")
+
+
+def env_value(raw: str) -> tuple[str, str]:
+    """(value, comment) of what follows "=" on a .env line, the way docker compose reads it: a value in quotes ends at
+    its closing quote (a \\" inside double quotes doesn't end it), and outside quotes " #" starts a comment.
+    Quotes that don't make one such pair are taken off only when they open and close the value, as before."""
+    v = raw.strip()
+    if v.startswith("#") and raw[:1].isspace():
+        return "", v  # `A= # note`: nothing but a comment
+    if v[:1] in ("'", '"'):
+        q, i = v[0], 1
+        while i < len(v) and v[i] != q:
+            i += 2 if q == '"' and v[i] == "\\" else 1
+        rest = v[i + 1:].strip()
+        if i < len(v) and (not rest or rest.startswith("#")):
+            return v[1:i], rest
+        if len(v) >= 2 and v[-1] == q:
+            return v[1:-1], ""
+    found = INLINE_COMMENT.search(v)
+    return (v[:found.start()].rstrip(), v[found.start():].strip()) if found else (v, "")
+
+
 def env_line(line: str) -> tuple[str, str] | None:
     """(KEY, value) of one .env line, or None for a comment, a blank line or anything without "=".
-    Same rules as parseEnv in the web app: `export ` is dropped, one pair of quotes around the value too."""
+    Same rules as envLine in the web app (lib/api.ts): `export ` is dropped, then env_value."""
     t = line.strip()
     if not t or t.startswith("#") or "=" not in t:
         return None
     k, _, v = t.partition("=")
-    k = re.sub(r"^export\s+", "", k).strip()
-    v = v.strip()
-    v = re.sub(r"""^["']|["']$""", "", v)
-    return k, v
+    return re.sub(r"^export\s+", "", k).strip(), env_value(v)[0]
+
+
+def env_comment(line: str) -> str:
+    """The comment after the value on a variable's line ("# …"), or ""."""
+    return env_value(line.partition("=")[2])[1] if env_line(line) else ""
 
 
 def parse_env_text(text: str) -> list[list[str]]:

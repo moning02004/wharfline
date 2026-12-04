@@ -497,7 +497,8 @@ def env_file_text(vars_: list[list[str]], style: str = "compose", layout: str | 
     docker: `docker run --env-file` takes everything after = literally, quotes included, and has no
       way to write a newline. Values are written as they are.
     layout: the .env as it was written. Its comment and blank lines stay where they were; each variable
-      line is written again by the rules above, so a comment never changes what a value reads as.
+      line is written again by the rules above, so a comment never changes what a value reads as. A comment
+      after a value stays on its line (compose only: docker would take it as part of the value).
     """
     def line(k: str, v: str) -> str:
         if style == "docker":
@@ -517,7 +518,8 @@ def env_file_text(vars_: list[list[str]], style: str = "compose", layout: str | 
         t = raw.strip()
         kv = s.env_line(raw)
         if kv and kv[0] in values and kv[0] not in done:
-            out.append(line(kv[0], values[kv[0]]))
+            note = s.env_comment(raw) if style != "docker" else ""
+            out.append(line(kv[0], values[kv[0]]) + (f"  {note}" if note else ""))
             done.add(kv[0])
         elif not t or t.startswith("#"):
             out.append(t)  # docker --env-file takes a comment only at the start of a line

@@ -13,6 +13,8 @@ import zipfile
 
 from fastapi import HTTPException
 
+from . import store as s
+
 MAX_FILES = 200
 MAX_FILE_BYTES = 512 * 1024
 MAX_TOTAL_BYTES = 2 * 1024 * 1024
@@ -197,21 +199,15 @@ def is_env_file(path: str) -> bool:
 
 
 def parse_env(text: str) -> list[list[str]]:
-    """KEY=VALUE lines (comments, `export`, quotes allowed), like the web form's .env parser."""
+    """KEY=VALUE lines (comments, `export`, quotes allowed): store.env_line, with only lines whose key is a valid name."""
     out: list[list[str]] = []
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        key, sep, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if not sep or not ENV_KEY_RE.match(key):
-            continue
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        out.append([key, value])
+        kv = s.env_line(line)
+        if kv and ENV_KEY_RE.match(kv[0]):
+            out.append(list(kv))
     return out
 
 

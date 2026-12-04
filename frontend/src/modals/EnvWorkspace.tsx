@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, errMsg } from "../lib/api";
+import { api, ApiError, envLine, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import type { EnvHistory, EnvSet, EnvValues } from "../lib/types";
 import { ModalFoot, ModalHead } from "../components/Modal";
@@ -10,14 +10,6 @@ import { diffLines } from "./FileHistoryModal";
 const KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_TEXT = 512 * 1024; // the server's limit (store.ENV_MAX_TEXT)
 const MAX_UPLOAD = 64 * 1024;
-
-/** (KEY, value) of one line, like parseEnv: comments, blank lines and lines without "=" are not variables. */
-function envLine(raw: string): [string, string] | null {
-  const l = raw.trim();
-  if (!l || l.startsWith("#") || !l.includes("=")) return null;
-  const i = l.indexOf("=");
-  return [l.slice(0, i).replace(/^export\s+/, "").trim(), l.slice(i + 1).trim().replace(/^["']|["']$/g, "")];
-}
 
 /** Variables with the line they are on. */
 function envVars(text: string): { k: string; v: string; line: number }[] {
@@ -48,6 +40,9 @@ type Props = {
   initial: string;
   /** The saved text, to mark what changed; null for a new set. */
   saved: string | null;
+  /** The values the set holds now. What the text reads as can differ (it was read by older rules, e.g. a
+   *  " # comment" taken into the value), and saving it again then changes them, so they are what is compared. */
+  savedVars?: [string, string][];
   /** A name field, for a new set. */
   name?: { value: string; onChange: (v: string) => void };
   /** Store the text: save it to the server, or hand it back to a form. Throw to keep the editor open. */
@@ -61,7 +56,7 @@ type Props = {
  * A .env as an editor, laid out like the job's file editor: its variables on the left, the text in the middle
  * (comments, blank lines and order are kept), the saved versions on the right to compare and take back.
  */
-export function EnvWorkspaceModal({ env, initial, saved, name, onSave, saveLabel, note, onClose }: Props) {
+export function EnvWorkspaceModal({ env, initial, saved, savedVars, name, onSave, saveLabel, note, onClose }: Props) {
   const { withSudo, toast } = useApp();
   const [text, setText] = useState(initial);
   const [ver, setVer] = useState<number | null>(null); // a version being compared, null while editing
@@ -74,7 +69,10 @@ export function EnvWorkspaceModal({ env, initial, saved, name, onSave, saveLabel
   const history = useApi<EnvHistory>(env ? `/envs/${env.id}/history` : null);
 
   const vars = useMemo(() => envVars(text), [text]);
-  const orig = useMemo(() => new Map(saved === null ? [] : envVars(saved).map((x) => [x.k, x.v] as const)), [saved]);
+  const orig = useMemo(
+    () => new Map(saved === null ? [] : savedVars ?? envVars(saved).map((x) => [x.k, x.v] as const)),
+    [saved, savedVars],
+  );
   const now = new Map(vars.map((x) => [x.k, x.v] as const));
   const add = vars.filter((x) => !orig.has(x.k)).map((x) => x.k);
   const chg = vars.filter((x) => orig.has(x.k) && orig.get(x.k) !== x.v).map((x) => x.k);
@@ -363,6 +361,7 @@ export function openEnvWorkspace(
         env={env}
         initial={values.text}
         saved={values.text}
+        savedVars={values.vars}
         onClose={c}
         onSave={(text) =>
           // withSudo asks for the password when needed and shows errors; the editor stays open until it is saved.
