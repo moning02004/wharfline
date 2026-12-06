@@ -887,6 +887,14 @@ async def read_repo_file(repo: dict[str, Any], ref: str, path: str) -> tuple[str
 
 
 MAX_REPO_FILES = 400
+# Folders of dependencies and build output: never what a deploy reads, often thousands of files.
+SKIP_REPO_DIRS = {".git", "node_modules", "bower_components", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".gradle", ".terraform"}
+
+
+def _deploy_file(path: str) -> bool:
+    """compose / Kubernetes / Ansible yaml, Dockerfiles, .env examples and templates: read before anything else."""
+    name = path.rsplit("/", 1)[-1].lower()
+    return name.endswith((".yml", ".yaml", ".j2", ".dockerfile")) or name.startswith((".env", "dockerfile")) or name.endswith(".env")
 MAX_REPO_TOTAL = 4 * 1024 * 1024
 
 
@@ -914,9 +922,11 @@ async def read_repo_files(repo: dict[str, Any], ref: str) -> tuple[list[dict[str
             raise RepoFileError(git_clone_hint(lines, repo["url"], ref, repo["auth"]))
         out: list[dict[str, str]] = []
         total = 0
-        for file in sorted(dest.rglob("*")):
-            rel = file.relative_to(dest).as_posix()
-            if rel.split("/", 1)[0] == ".git" or file.is_symlink() or not file.is_file():
+        # The limits keep a big repo from filling memory; what deploying needs is read first so they never cut it.
+        found = [(f, f.relative_to(dest).as_posix()) for f in dest.rglob("*")]
+        found = [(f, rel) for f, rel in found if not set(rel.split("/")[:-1]) & SKIP_REPO_DIRS and rel.split("/", 1)[0] != ".git"]
+        for file, rel in sorted(found, key=lambda x: (not _deploy_file(x[1]), x[1].count("/"), x[1])):
+            if file.is_symlink() or not file.is_file():
                 continue
             size = file.stat().st_size
             if size > MAX_REPO_FILE or total + size > MAX_REPO_TOTAL or len(out) >= MAX_REPO_FILES:
@@ -927,7 +937,7 @@ async def read_repo_files(repo: dict[str, Any], ref: str) -> tuple[list[dict[str
                 continue
             total += size
         _, head = await _capture(["git", "rev-parse", "--short", "HEAD"], dest, env)
-        return out, head
+        return sorted(out, key=lambda f: f["path"]), head
 
 
 # ---------- playbook jobs ----------
