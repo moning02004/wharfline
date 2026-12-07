@@ -23,12 +23,13 @@ from collections.abc import Awaitable, Callable
 
 import asyncssh
 
-from . import agentinstall, sshcheck
+from . import agentinstall, proxykit, sshcheck
 from .sshcheck import HOST_KEY_ALGS, TIMEOUT
 
 SETUP_TIMEOUT = 900.0  # installing Docker and pulling the agent image on a slow server takes minutes
 ENROLL_WAIT = 90.0
 MARK = "@@wharfline-step "
+WARN = proxykit.WARN  # a step that went wrong while the setup carries on
 MASK = "••••"
 ROLLOUT_URL = agentinstall.ROLLOUT_URL
 ROLLOUT_PATH = agentinstall.ROLLOUT_PATH
@@ -36,8 +37,12 @@ VERIFY_STEP = "에이전트 연결"
 SIMULATED_BAD_PASSWORD = "wrong-password"  # tests: the login that fails
 
 
-def step_names(full_sudo: bool) -> list[str]:
-    return ["실행 계정", "Docker", "docker rollout", "서비스 폴더"] + (["sudo 권한"] if full_sudo else []) + ["에이전트"]
+PROXY_STEP = "nginx 프록시"
+
+
+def step_names(full_sudo: bool, proxy: bool = False) -> list[str]:
+    return (["실행 계정", "Docker", "docker rollout", "서비스 폴더"] + (["sudo 권한"] if full_sudo else [])
+            + ([PROXY_STEP] if proxy else []) + ["에이전트"])
 
 
 def convert_step_names() -> list[str]:
@@ -53,9 +58,10 @@ def _head() -> list[str]:
     return ["set -eu", "IFS= read -r TOKEN", "exec </dev/null"]
 
 
-def init_script(users: str, paths: str, full_sudo: bool, url: str, image: str, hosts: list[list[str]] | None = None) -> str:
+def init_script(users: str, paths: str, full_sudo: bool, url: str, image: str, hosts: list[list[str]] | None = None,
+                proxy: bool = False, proxy_email: str = "") -> str:
     """POSIX sh run as root on the server. Every step can run twice; each announces itself on a MARK line."""
-    names = step_names(full_sudo)
+    names = step_names(full_sudo, proxy)
     user_list = users.split(",")
     first = user_list[0]
     q = shlex.quote
@@ -95,6 +101,9 @@ def init_script(users: str, paths: str, full_sudo: bool, url: str, image: str, h
             'visudo -cf "$F" || { rm -f "$F"; exit 1; }',
         ]
         i += 1
+    if proxy:
+        lines += [_mark(names, i), *proxykit.install_lines(proxy_email, PROXY_STEP)]
+        i += 1
     lines += [_mark(names, i), *agentinstall.run_lines(url, image, users, paths, hosts=hosts)]
     return "\n".join(lines) + "\n"
 
@@ -120,21 +129,30 @@ def remote_command(script: str, as_root: bool) -> str:
 def read_output(output: str, code: int, names: list[str], secrets: list[str]) -> dict:
     """Which steps finished, from the MARK lines, and the last lines to show when something failed."""
     reached: list[str] = []
+    warned: dict[str, str] = {}  # step -> what went wrong (the line after its WARN line)
+    waiting: str | None = None
     shown: list[str] = []
     for line in output.splitlines():
         if line.startswith(MARK):
             reached.append(line[len(MARK):])
+        elif line.startswith(WARN):  # the step went wrong but setup carries on (e.g. ports 80/443 taken)
+            waiting = line[len(WARN):]
+            warned[waiting] = ""
         elif line.strip():
             for x in secrets:
                 if x:
                     line = line.replace(x, MASK)
             shown.append(line)
+            if waiting is not None:
+                warned[waiting], waiting = line, None
     steps = []
     for name in names:
         if name not in reached:
             steps.append({"name": name, "status": "skip"})
         elif code != 0 and name == reached[-1]:
             steps.append({"name": name, "status": "fail"})
+        elif name in warned:
+            steps.append({"name": name, "status": "warn", "note": warned[name]})
         else:
             steps.append({"name": name, "status": "ok"})
     return {"ok": code == 0, "reached": bool(reached), "steps": steps, "log": shown[-30:]}
@@ -180,9 +198,9 @@ async def _finish(conn, result: dict, enrolled: EnrollWait, as_root: bool | None
 
 async def init_server(ip: str, port: int, fingerprint: str, account: str, password: str, token: str,
                       users: str, paths: str, full_sudo: bool, url: str, image: str, enrolled: EnrollWait,
-                      hosts: list[list[str]] | None = None) -> dict:
-    """{ok, steps: [{name, status: ok | fail | skip}], log, error}. `error` says what to do when ok is false."""
-    names = step_names(full_sudo)
+                      hosts: list[list[str]] | None = None, proxy: bool = False, proxy_email: str = "") -> dict:
+    """{ok, steps: [{name, status: ok | warn | fail | skip}], log, error}. `error` says what to do when ok is false."""
+    names = step_names(full_sudo, proxy)
     if sshcheck.simulated():
         if password == SIMULATED_BAD_PASSWORD:
             return _failed(names, f"{account} 계정으로 로그인하지 못했어요. 계정과 비밀번호를 확인해 주세요.")
@@ -211,7 +229,7 @@ async def init_server(ip: str, port: int, fingerprint: str, account: str, passwo
             if not as_root and len(facts) < 2:
                 return _failed(names, f"{account} 계정은 root가 아닌데 서버에 sudo가 없어요. root로 초기화해 주세요.")
             stdin = (token + "\n") if as_root else (password + "\n" + token + "\n")
-            r = await conn.run(remote_command(init_script(users, paths, full_sudo, url, image, hosts), as_root),
+            r = await conn.run(remote_command(init_script(users, paths, full_sudo, url, image, hosts, proxy, proxy_email), as_root),
                                input=stdin, stderr=asyncssh.STDOUT, check=False, timeout=SETUP_TIMEOUT)
         except (OSError, asyncio.TimeoutError, asyncssh.Error) as e:
             return _failed(names, f"서버에서 설정하는 중에 끊겼어요. 다시 실행해도 괜찮아요. ({str(e) or type(e).__name__})")

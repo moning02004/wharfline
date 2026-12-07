@@ -17,7 +17,9 @@ import { copyText } from "./ResourceModals";
 
 export interface InitStep {
   name: string;
-  status: "ok" | "fail" | "skip";
+  status: "ok" | "warn" | "fail" | "skip";
+  /** warn: what went wrong; the setup carried on */
+  note?: string;
 }
 
 export interface InitResult {
@@ -88,9 +90,15 @@ export function StepsResult({ r }: { r: InitResult }) {
       {r.error && <ErrorText>{r.error}</ErrorText>}
       <ol className="m-0 p-0 list-none flex flex-col rounded-lg border border-line divide-y divide-line">
         {r.steps.map((st) => (
-          <li key={st.name} className="flex items-center gap-2 px-3.5 py-2 text-[13px]">
-            <Icon name={st.status === "ok" ? "check" : st.status === "fail" ? "x" : "skip"} className={`size-4 flex-none ${st.status === "ok" ? "text-accent" : st.status === "fail" ? "text-bad" : "text-faint"}`} />
-            <span className={st.status === "skip" ? "text-muted" : undefined}>{st.name}</span>
+          <li key={st.name} className="flex items-start gap-2 px-3.5 py-2 text-[13px]">
+            <Icon
+              name={st.status === "ok" ? "check" : st.status === "warn" ? "alert" : st.status === "fail" ? "x" : "skip"}
+              className={`size-4 flex-none mt-px ${st.status === "ok" ? "text-accent" : st.status === "warn" ? "text-warn" : st.status === "fail" ? "text-bad" : "text-faint"}`}
+            />
+            <span className="min-w-0">
+              <span className={st.status === "skip" ? "text-muted" : undefined}>{st.name}</span>
+              {st.note && <span className="block text-xs text-muted mt-0.5">{st.note}</span>}
+            </span>
           </li>
         ))}
       </ol>

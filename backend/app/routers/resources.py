@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import agentinstall, agentproto
+from .. import agentinstall, agentproto, proxykit
 from .. import models as m
 from .. import serverinit, sshaccess, sshcheck, sshkeys
 from .. import store as s
@@ -411,6 +411,8 @@ class InitHostIn(BaseModel):
     account: str  # an account the server already has; root is fine here, it is used once and not kept
     password: str
     fullSudo: bool = False  # password-less sudo for the inventory's account (playbooks with become: true)
+    proxy: bool = False  # nginx + Let's Encrypt reverse proxy in /srv/nginx (proxykit)
+    proxyEmail: str = ""  # Let's Encrypt expiry notices; empty: none
     users: str = ""  # accounts the agent may run as; the inventory's account always comes first
     paths: str = agentinstall.DEFAULT_PATHS  # folders the agent may write to
 
@@ -468,6 +470,10 @@ async def init_host(inv_id: str, body: InitHostIn, db: Session = Depends(get_db)
     if not 1 <= len(body.password) <= MAX_INIT_PASSWORD:
         raise HTTPException(400, f"비밀번호를 1~{MAX_INIT_PASSWORD}자로 넣어 주세요.")
     users, paths = agent_policy(inv, body.users, body.paths)
+    try:
+        email = proxykit.clean_email(body.proxyEmail) if body.proxy else ""
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     url = agent_url_of(db)
     if not url:
         raise HTTPException(400, "에이전트가 접속할 Wharfline 주소를 먼저 정해 주세요 (서버 관리 → 에이전트 접속 주소).")
@@ -478,7 +484,8 @@ async def init_host(inv_id: str, body: InitHostIn, db: Session = Depends(get_db)
     db.commit()
     host_id = h.id
     r = await serverinit.init_server(h.ip, h.port, h.host_fingerprint, account, body.password, token, users, paths, body.fullSudo,
-                                     url, agentinstall.agent_image(), enrolled_check(host_id, None), agent_hosts_of(db))
+                                     url, agentinstall.agent_image(), enrolled_check(host_id, None), agent_hosts_of(db),
+                                     proxy=body.proxy, proxy_email=email)
     db.expire_all()
     h = db.get(m.Host, host_id)
     if r["ok"] and serverinit.sshcheck.simulated() and h and not h.agent_id:
@@ -486,7 +493,7 @@ async def init_host(inv_id: str, body: InitHostIn, db: Session = Depends(get_db)
     if not r["ok"] and h and not h.agent_id:
         inv.hosts.remove(h)  # nothing half-made stays behind
         h = None
-    s.log_act(db, "서버 초기화", f"{inv.name} · {body.name or body.ip} ({body.ip}) · 계정 {account} · 실행 계정 {users}", "ok" if r["ok"] else "warn")
+    s.log_act(db, "서버 초기화", f"{inv.name} · {body.name or body.ip} ({body.ip}) · 계정 {account} · 실행 계정 {users}{' · nginx 프록시' if body.proxy else ''}", "ok" if r["ok"] else "warn")
     db.commit()
     return {**r, "host": h.to_dict() if r["ok"] and h else None}
 

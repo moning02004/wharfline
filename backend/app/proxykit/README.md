@@ -1,0 +1,45 @@
+# Wharfline 리버스 프록시
+
+이 서버의 80/443 포트를 nginx가 받아서 도메인별로 앱에 넘겨요. https 인증서는 Let's Encrypt에서 받고 자동으로 갱신해요.
+
+```sh
+cd /srv/nginx
+./script/add-site.sh test.domain.com test:3000     # 도메인 추가 + https
+./script/list-sites.sh                             # 사이트 목록
+./script/issue-cert.sh test.domain.com             # 인증서 다시 받기 (DNS를 나중에 연결했을 때)
+./script/remove-site.sh test.domain.com            # 도메인 빼기 (--delete-cert: 인증서도 지우기)
+```
+
+## 대상 쓰는 법
+
+| 대상 | 뜻 |
+| --- | --- |
+| `test:3000` | 이 서버의 컨테이너 `test`(컨테이너 이름 또는 compose 서비스 이름)의 3000 포트 |
+| `3000` | 이 서버에 열린 3000 포트 (`ports: "3000:3000"`) |
+| `10.0.0.5:8080` | 다른 주소 |
+
+nginx는 docker 네트워크 `proxy`에 있어요(`docker network create proxy`). 컨테이너 대상은 앱의 compose 파일을 바꿀
+필요가 없어요. `linker`가 그 컨테이너를 `proxy` 네트워크에 붙여 주고, 배포로 컨테이너가 새로 만들어져도 다시 붙여요.
+서비스 이름이 여러 프로젝트에 겹치면 컨테이너 이름을 써 주세요(예: `myapp-web-1:3000`).
+
+앱의 compose 파일에서 직접 붙여도 돼요:
+
+```yaml
+services:
+  test:
+    networks: [default, proxy]
+networks:
+  proxy:
+    external: true
+```
+
+## 인증서
+
+- 도메인의 DNS A 레코드가 이 서버의 공인 IP를 가리키고, 80 포트가 밖에서 열려 있어야 해요.
+- 인증서를 못 받으면 사이트는 http로 열려 있어요. DNS를 고친 뒤 `./script/issue-cert.sh <도메인>`을 실행해 주세요.
+- 만료 알림 이메일은 `.env`의 `LETSENCRYPT_EMAIL`에 넣어요. 시험할 때는 `LETSENCRYPT_STAGING=1`(브라우저가 믿지 않는 시험용 인증서).
+
+## 파일
+
+- `sites/<도메인>`: 도메인의 대상. `conf.d/<도메인>.conf`: 스크립트가 만드는 nginx 설정이에요. 직접 고친 내용은 다음에 스크립트를 돌리면 바뀌어요.
+- `docker-compose.yml`, `script/`, `snippets/`, `conf.d/00-default.conf`는 Wharfline이 서버를 다시 설정할 때 새로 써요.

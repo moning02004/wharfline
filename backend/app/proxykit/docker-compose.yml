@@ -1,0 +1,49 @@
+# Wharfline reverse proxy: nginx in front of the server's apps, Let's Encrypt certificates.
+# Sites are added with ./script/add-site.sh (see README.md). Files here are rewritten when Wharfline sets the
+# server up again; sites/, conf.d/<domain>.conf, certbot/ and .env are kept.
+name: nginx
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./conf.d:/etc/nginx/conf.d:ro
+      - ./snippets:/etc/nginx/snippets:ro
+      - ./certbot/www:/var/www/certbot:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # an app published on the server's own port (add-site.sh x.com 3000)
+    networks: [proxy]
+    # reload now and then so renewed certificates are picked up
+    command: ["/bin/sh", "-c", "while :; do sleep 6h; nginx -s reload; done & exec nginx -g 'daemon off;'"]
+
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - ./certbot/www:/var/www/certbot
+      - ./certbot/conf:/etc/letsencrypt
+    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $${!}; done"]
+
+  # Keeps each site's app container on the proxy network, also after a deploy recreates it,
+  # so an app's compose file needs no change (add-site.sh x.com app:3000).
+  linker:
+    image: docker:27-cli
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./sites:/sites:ro
+      - ./script:/script:ro
+    entrypoint: ["/bin/sh", "/script/link.sh"]
+    environment:
+      PROXY_NETWORK: proxy
+
+# Made once with `docker network create proxy` (the setup and the scripts do it). An app joins it by itself with
+#   networks: { proxy: { external: true } }  on its service, or the linker joins it (add-site.sh x.com app:3000).
+networks:
+  proxy:
+    external: true

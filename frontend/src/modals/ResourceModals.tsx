@@ -644,6 +644,8 @@ export function NewHostModal({ inventory: inv, onClose }: { inventory: Inventory
   const [account, setAccount] = useState("");
   const [password, setPassword] = useState("");
   const [fullSudo, setFullSudo] = useState(false);
+  const [proxy, setProxy] = useState(false);
+  const [proxyEmail, setProxyEmail] = useState("");
   const [users, setUsers] = useState("");
   const [paths, setPaths] = useState("/srv");
   const [hostKey, setHostKey] = useState<{ type: string; fingerprint: string } | null>(null);
@@ -698,6 +700,8 @@ export function NewHostModal({ inventory: inv, onClose }: { inventory: Inventory
           account: account.trim(),
           password,
           fullSudo,
+          proxy,
+          proxyEmail: proxy ? proxyEmail.trim() : "",
           users: listOf(users),
           paths: listOf(paths),
         });
@@ -845,6 +849,24 @@ export function NewHostModal({ inventory: inv, onClose }: { inventory: Inventory
               }
               desc="become: true를 쓰는 플레이북을 돌릴 때만 켜요. Compose 배포에는 필요 없어요. 나중에 서버 수정에서 바꿀 수 있어요."
             />
+          )}
+          {how === "init" && (
+            <Check
+              checked={proxy}
+              onChange={setProxy}
+              title="nginx 리버스 프록시 설치"
+              desc={
+                <>
+                  80/443 포트를 nginx가 받아서 도메인별로 앱에 넘겨요. 서버에서{" "}
+                  <span className="font-mono">/srv/nginx/script/add-site.sh test.domain.com test:3000</span> 한 줄이면 https(Let's Encrypt)까지 붙어요.
+                </>
+              }
+            />
+          )}
+          {how === "init" && proxy && (
+            <Field label="인증서 알림 이메일" htmlFor="hProxyEmail" hint="선택이에요. Let's Encrypt가 만료 알림을 보내요. 비워 두면 이메일 없이 받아요.">
+              <Input id="hProxyEmail" type="email" mono spellCheck={false} placeholder="ops@example.com" value={proxyEmail} onChange={(e) => setProxyEmail(e.target.value)} />
+            </Field>
           )}
         </ModalBody>
       </form>
