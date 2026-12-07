@@ -440,6 +440,9 @@ export function AgentPanel({ inventory: inv, ix }: { inventory: Inventory; ix: n
         <Button size="sm" icon="key" onClick={() => openModal((c) => <AgentTokenModal inventory={inv} ix={ix} onClose={c} />)}>
           설치 명령 다시 받기
         </Button>
+        <Button size="sm" icon="server" onClick={() => openModal((c) => <ProxyInstallModal inventory={inv} ix={ix} onClose={c} />)}>
+          {hasProxy(h) ? "nginx 프록시 다시 설치" : "nginx 프록시 설치"}
+        </Button>
       </div>
     </div>
   );
@@ -475,5 +478,90 @@ export function RunUserField({ value, onChange, inventory }: { value: string; on
         </span>
       )}
     </Field>
+  );
+}
+
+/** The proxy's containers run (compose project "nginx", see backend/app/proxykit). */
+const hasProxy = (h: Host) => !!h.agent?.containers.some((c) => c.name === "nginx-nginx-1");
+
+/** Install (or update) the nginx reverse proxy in /srv/nginx on a registered server, through its agent. */
+export function ProxyInstallModal({ inventory: inv, ix, onClose }: { inventory: Inventory; ix: number; onClose: () => void }) {
+  const { withSudo, toast, refresh } = useApp();
+  const h = inv.hosts[ix];
+  const again = hasProxy(h);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [r, setR] = useState<{ ok: boolean; warning: string | null; error: string | null; log: string[] } | null>(null);
+  const go = (e: React.FormEvent) => {
+    e.preventDefault();
+    withSudo("nginx 프록시 설치", async () => {
+      setBusy(true);
+      try {
+        const res = await api.post<{ ok: boolean; warning: string | null; error: string | null; log: string[] }>(`/inventory/${inv.id}/hosts/${ix}/proxy`, { email: email.trim() });
+        setR(res);
+        refresh();
+      } catch (err) {
+        if ((err as { sudoRequired?: boolean }).sudoRequired) throw err;
+        toast(errMsg(err), "error");
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+  return (
+    <>
+      <ModalHead title={again ? "nginx 프록시 다시 설치" : "nginx 프록시 설치"} sub={`${inv.name} · ${h.name}`} onClose={onClose} />
+      <form id="proxyForm" onSubmit={go}>
+        <ModalBody>
+          {r ? (
+            <>
+              {r.ok && (
+                <Banner tone="info" icon="check" title="설치했어요">
+                  서버에서 <span className="font-mono">cd /srv/nginx && ./script/add-site.sh test.domain.com test:3000</span> 로 도메인을 연결해요.
+                </Banner>
+              )}
+              {r.warning && (
+                <Banner tone="warn" icon="alert" title="설치하지 못했어요">
+                  {r.warning}
+                </Banner>
+              )}
+              {r.error && <ErrorText>{r.error}</ErrorText>}
+              {!r.ok && r.log.length > 0 && (
+                <pre className="m-0 max-h-[220px] overflow-auto scroll-soft rounded-lg bg-surface-2 border border-line p-3 font-mono text-[12px] whitespace-pre-wrap break-all">{r.log.join("\n")}</pre>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="m-0 text-[13px] leading-relaxed">
+                <span className="font-mono">/srv/nginx</span>에 nginx와 Let's Encrypt를 띄워요. 80/443 포트를 받아서 도메인별로 앱에 넘기고, 서버에서{" "}
+                <span className="font-mono">./script/add-site.sh test.domain.com test:3000</span> 한 줄로 https까지 붙여요.
+              </p>
+              <Hint>
+                {again
+                  ? "다시 설치하면 스크립트와 기본 설정만 새로 써요. 연결한 사이트, 인증서, .env는 그대로예요."
+                  : "이미 /srv/nginx가 있는데 Wharfline이 만든 폴더가 아니면 건드리지 않아요. 80/443 포트를 다른 프로그램이 쓰고 있으면 띄우지 못해요."}
+              </Hint>
+              <Field label="인증서 알림 이메일" htmlFor="pxEmail" hint="선택이에요. Let's Encrypt가 만료 알림을 보내요.">
+                <Input id="pxEmail" type="email" mono spellCheck={false} placeholder="ops@example.com" value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+              </Field>
+            </>
+          )}
+        </ModalBody>
+      </form>
+      <ModalFoot>
+        {r ? (
+          <Button variant="primary" onClick={onClose}>
+            닫기
+          </Button>
+        ) : (
+          <>
+            <Button onClick={onClose}>취소</Button>
+            <Button variant="primary" type="submit" form="proxyForm" disabled={busy}>
+              {busy ? "설치하는 중… (이미지를 받느라 몇 분 걸릴 수 있어요)" : again ? "다시 설치" : "설치"}
+            </Button>
+          </>
+        )}
+      </ModalFoot>
+    </>
   );
 }

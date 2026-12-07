@@ -64,3 +64,69 @@ def test_init_endpoint_sets_up_the_proxy_when_asked(client, login):
     r = client.post(url, json=_body(name="px-1", ip="10.9.6.3", proxy=True, proxyEmail="ops@acme.kr"))
     assert r.status_code == 200 and r.json()["ok"] is True, r.text
     assert serverinit.PROXY_STEP in [x["name"] for x in r.json()["steps"]]
+
+
+def _run_kit(tmp_path, monkeypatch, prepare=None):
+    """Run the agent's install script for real (sh, as this user) into a temporary DIR; docker is a stub that fails."""
+    import os
+    import getpass
+
+    target = tmp_path / "nginx"
+    monkeypatch.setattr(proxykit, "DIR", str(target))
+    if prepare:
+        prepare(target)
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "docker").write_text("#!/bin/sh\nexit 1\n")
+    (stub / "docker").chmod(0o755)
+    r = subprocess.run(["sh", "-s"], input=proxykit.agent_script(getpass.getuser(), "ops@acme.kr"), text=True,
+                       capture_output=True, env={**os.environ, "PATH": f"{stub}:{os.environ['PATH']}"})
+    return target, r
+
+
+def test_a_folder_wharfline_did_not_make_is_left_alone(tmp_path, monkeypatch):
+    def mine(target):
+        target.mkdir()
+        (target / "docker-compose.yml").write_text("services: {my: {image: nginx}}\n")
+    target, r = _run_kit(tmp_path, monkeypatch, mine)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[0] == proxykit.WARN + "nginx 프록시" and "건드리지 않았어요" in r.stdout
+    assert (target / "docker-compose.yml").read_text() == "services: {my: {image: nginx}}\n"
+    assert sorted(p.name for p in target.iterdir()) == ["docker-compose.yml"]
+
+
+def test_an_empty_or_missing_folder_gets_the_kit_and_a_reinstall_keeps_the_sites(tmp_path, monkeypatch):
+    target, r = _run_kit(tmp_path, monkeypatch, lambda t: t.mkdir())
+    assert r.returncode == 0, r.stderr
+    assert (target / proxykit.MARKER).is_file() and (target / "script/add-site.sh").stat().st_mode & 0o111
+    assert "LETSENCRYPT_EMAIL=ops@acme.kr" in (target / ".env").read_text()
+    assert "띄우지 못했어요" in r.stdout  # docker failed here: a warning, not a failed setup
+
+    (target / "sites/test.example.com").write_text("TARGET=test:3000\n")
+    (target / "conf.d/test.example.com.conf").write_text("server {}\n")
+    (target / ".env").write_text("LETSENCRYPT_EMAIL=me@acme.kr\n")
+    (target / "script/add-site.sh").write_text("old\n")
+    import shutil
+    shutil.rmtree(tmp_path / "bin")
+    target, r = _run_kit(tmp_path, monkeypatch)
+    assert r.returncode == 0, r.stderr
+    assert (target / "sites/test.example.com").read_text() == "TARGET=test:3000\n"
+    assert (target / "conf.d/test.example.com.conf").read_text() == "server {}\n"
+    assert (target / "script/add-site.sh").read_bytes() == (proxykit.HERE / "script/add-site.sh").read_bytes()
+    assert "LETSENCRYPT_EMAIL=ops@acme.kr" in (target / ".env").read_text()  # the email asked for now
+
+
+def test_registered_servers_install_through_their_agent(client, login):
+    login(OWNER, sudo=True)
+    inv = _inventory(client, "staging")
+    r = client.post(f"/api/inventory/{inv['id']}/hosts/init", json=_body(name="px-2", ip="10.9.6.4"))
+    assert r.json()["ok"] is True
+    ix = next(i for i, h in enumerate(_inventory(client, "staging")["hosts"]) if h["name"] == "px-2")
+    url = f"/api/inventory/{inv['id']}/hosts/{ix}/proxy"
+    assert client.post(url, json={"email": "nope"}).status_code == 400
+    r = client.post(url, json={"email": "ops@acme.kr"})
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["warning"] is None, r.text
+
+    ssh_ix = next(i for i, h in enumerate(_inventory(client, "staging")["hosts"]) if h["mode"] == "ssh")
+    r = client.post(f"/api/inventory/{inv['id']}/hosts/{ssh_ix}/proxy", json={})
+    assert r.status_code == 400 and "에이전트" in r.json()["detail"]

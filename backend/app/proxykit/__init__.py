@@ -43,32 +43,56 @@ def clean_email(email: str) -> str:
     return email
 
 
-def install_lines(email: str = "", step: str = "nginx 프록시") -> list[str]:
-    """POSIX sh run as root (with $FIRST, the deploy account): write the kit, start it. Safe to run again.
+MARKER = ".wharfline"  # in DIR: Wharfline made this folder, so a reinstall may rewrite the kit in it
+FOREIGN = (f"이미 {DIR}가 있는데 Wharfline이 설치한 폴더가 아니라서 건드리지 않았어요. "
+           f"직접 만든 설정이면 그대로 쓰시고, 이 프록시를 쓰려면 {DIR}를 다른 이름으로 옮긴 뒤 다시 설치해 주세요.")
 
-    A proxy that can't start (ports 80/443 taken, images not reachable) doesn't stop the setup: the step is
-    marked with a warning and says how to start it later."""
+
+def install_lines(email: str = "", step: str = "nginx 프록시", as_root: bool = True) -> list[str]:
+    """POSIX sh with $FIRST (the deploy account): write the kit, start it. Safe to run again.
+
+    as_root: server setup; else it runs as $FIRST itself (an agent on a registered server), which needs a
+    writable /srv and the docker group. A DIR that Wharfline didn't make (no MARKER, not empty) is left alone.
+    A proxy that can't start (ports 80/443 taken, images not reachable), or a foreign DIR, doesn't fail the
+    setup: the step is marked with a warning (WARN line, then the reason)."""
     q = shlex.quote
     d = q(DIR)
-    lines = [f"mkdir -p {' '.join(q(f'{DIR}/{f}') for f in FOLDERS)}"]
+    body = [f"mkdir -p {' '.join(q(f'{DIR}/{f}') for f in FOLDERS)}"]
     for path, mode in FILES:
         data = base64.b64encode((HERE / path).read_bytes()).decode()
         dst = q(f"{DIR}/{path}")
-        lines.append(f"echo {data} | base64 -d > {dst}.tmp && chmod {mode:o} {dst}.tmp && mv {dst}.tmp {dst}")
-    lines.append(f"[ -f {d}/.env ] || cp {d}/env.example {d}/.env")
+        body.append(f"echo {data} | base64 -d > {dst}.tmp && chmod {mode:o} {dst}.tmp && mv {dst}.tmp {dst}")
+    body.append(f"[ -f {d}/.env ] || cp {d}/env.example {d}/.env")
     email = clean_email(email)
     if email:
-        lines.append(f"sed -i {q(f's|^LETSENCRYPT_EMAIL=.*|LETSENCRYPT_EMAIL={email}|')} {d}/.env")
-    owned = [DIR + "/" + p for p in ("script", "snippets", "conf.d", "sites", "certbot/www")]
-    files = [DIR + "/" + p for p in ("docker-compose.yml", "README.md", "env.example", ".env")]
-    lines += [
-        f'chown "$FIRST:$FIRST" {d} {" ".join(q(p) for p in files)}',
-        f'chown -R "$FIRST:$FIRST" {" ".join(q(p) for p in owned)}',  # certbot/conf stays root's: the keys
+        body.append(f"sed -i {q(f's|^LETSENCRYPT_EMAIL=.*|LETSENCRYPT_EMAIL={email}|')} {d}/.env")
+    body.append(f"echo 'Installed by Wharfline. A reinstall rewrites docker-compose.yml, script/, snippets/ and "
+                f"conf.d/00-default.conf; sites/, conf.d/<domain>.conf, certbot/ and .env are kept.' > {d}/{MARKER}")
+    if as_root:
+        owned = [DIR + "/" + p for p in ("script", "snippets", "conf.d", "sites", "certbot/www")]
+        files = [DIR + "/" + p for p in ("docker-compose.yml", "README.md", "env.example", ".env", MARKER)]
+        body += [
+            f'chown "$FIRST:$FIRST" {d} {" ".join(q(p) for p in files)}',
+            f'chown -R "$FIRST:$FIRST" {" ".join(q(p) for p in owned)}',  # certbot/conf stays root's: the keys
+        ]
+    body += [
         # the linker runs the script it read at start; nginx reloads the new defaults without dropping connections
-        f"docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null",
-        f"if (cd {d} && docker compose up -d --remove-orphans && docker compose restart linker >/dev/null 2>&1 "
+        f"if (cd {d} && {{ docker network inspect {NETWORK} >/dev/null 2>&1 || docker network create {NETWORK} >/dev/null; }} "
+        f"&& docker compose up -d --remove-orphans && docker compose restart linker >/dev/null 2>&1 "
         f"&& docker compose exec -T nginx nginx -s reload >/dev/null 2>&1); then echo 'nginx 프록시를 띄웠어요: {DIR}'; else "
         f"echo {q(WARN + step)}; echo 'nginx 프록시를 띄우지 못했어요. 80/443 포트를 다른 프로그램이 쓰는지 확인한 뒤 "
-        f"서버에서 cd {DIR} && docker compose up -d 로 띄워 주세요. 나머지 설정은 계속해요.'; fi",
+        f"서버에서 cd {DIR} && docker compose up -d 로 띄워 주세요.'; fi",
     ]
-    return lines
+    return [
+        f'if [ -e {d} ] && [ ! -f {d}/{MARKER} ] && [ -n "$(ls -A {d} 2>/dev/null)" ]; then',
+        f"  echo {q(WARN + step)}",
+        f"  echo {q(FOREIGN)}",
+        "else",
+        *("  " + line for line in body),
+        "fi",
+    ]
+
+
+def agent_script(user: str, email: str = "") -> str:
+    """What an agent runs (as the deploy account, script on stdin) to install or update the proxy on a registered server."""
+    return "\n".join(["set -eu", f"FIRST={shlex.quote(user)}", *install_lines(email, as_root=False)]) + "\n"

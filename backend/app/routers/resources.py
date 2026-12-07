@@ -631,6 +631,56 @@ async def update_agent(inv_id: str, ix: int, db: Session = Depends(get_db)):
     return {"ok": True, "image": image}
 
 
+class ProxyIn(BaseModel):
+    email: str = ""
+
+
+PROXY_TIMEOUT = 900.0  # pulling nginx, certbot and docker images on a slow server
+
+
+@router.post("/inventory/{inv_id}/hosts/{ix}/proxy", dependencies=[Depends(require("resources")), Depends(require_sudo)])
+async def install_proxy(inv_id: str, ix: int, body: ProxyIn, db: Session = Depends(get_db)):
+    """Install (or update) the nginx reverse proxy in /srv/nginx on a registered server, through its agent.
+
+    Runs as the inventory's account (docker group), so no root is needed; /srv/nginx must be inside the agent's
+    allowed paths. A /srv/nginx that Wharfline didn't make is left alone. {ok, warning, log}."""
+    inv = _inv_or_404(db, inv_id)
+    h = _host_or_404(inv, ix)
+    if not h.agent_id:
+        raise HTTPException(400, "에이전트가 있는 서버에서만 설치할 수 있어요. 먼저 '에이전트로 전환'을 해 주세요.")
+    try:
+        email = proxykit.clean_email(body.email)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    paths = (((h.agent_info or {}).get("policy") or {}).get("paths")) or []
+    if paths and not any(proxykit.DIR == p or proxykit.DIR.startswith(p.rstrip("/") + "/") for p in paths):
+        raise HTTPException(400, f"{proxykit.DIR}가 이 서버의 허용 경로({', '.join(paths)}) 밖이에요. "
+                                 "허용 경로에 /srv를 넣어 설치 명령을 다시 실행한 뒤 해 주세요.")
+    user = inv.ssh_user
+    if serverinit.sshcheck.simulated():
+        lines, rc = ["nginx 프록시를 띄웠어요: " + proxykit.DIR], 0
+    else:
+        if not HUB.online(h.id):
+            raise HTTPException(400, f"{h.name}의 에이전트가 연결되어 있지 않아요.")
+        lines = []
+        try:
+            r = await HUB.call(h.id, {"op": "exec", "user": user, "cmd": "sh -s", "stdin": proxykit.agent_script(user, email)},
+                               PROXY_TIMEOUT, lines.append)
+        except AgentError as e:
+            raise HTTPException(400, f"{h.name}: {e}") from e
+        if r.get("error"):
+            raise HTTPException(400, f"{h.name}: {r['error']}")
+        rc = int(r.get("rc", 255))
+    out = serverinit.read_output("\n".join(lines), rc, [], [])
+    warn_at = next((i for i, x in enumerate(lines) if x.startswith(serverinit.WARN)), None)
+    warning = next((x for x in lines[warn_at + 1:] if x.strip()), "") if warn_at is not None else None
+    ok = rc == 0 and warning is None
+    s.log_act(db, "nginx 프록시 설치", f"{inv.name} · {h.name}" + ("" if ok else " · 실패" if rc else " · 경고"), "ok" if ok else "warn")
+    db.commit()
+    error = None if rc == 0 else f"설치하는 중에 실패했어요. 계정 {user}이(가) /srv에 폴더를 만들 수 있는지, docker를 쓸 수 있는지 확인해 주세요."
+    return {"ok": ok, "warning": warning, "error": error, "log": out["log"]}
+
+
 # ---------- where agents reach Wharfline ----------
 
 def agent_url_of(db: Session) -> str:
