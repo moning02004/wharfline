@@ -782,7 +782,7 @@ def _busy_jobs(db: Session, inv: m.Inventory) -> list[str]:
     ids = list(db.scalars(select(m.Job.id).where(m.Job.inventory == inv.name)))
     if not ids:
         return []
-    return sorted(set(db.scalars(select(m.Run.job).where(m.Run.job_id.in_(ids), m.Run.status.in_(("run", "approval"))))))
+    return sorted(set(db.scalars(select(m.Run.job).where(m.Run.job_id.in_(ids), m.Run.status.in_(("run", "approval", "queued"))))))
 
 
 def agent_user_problem(h: m.Host, user: str) -> str | None:

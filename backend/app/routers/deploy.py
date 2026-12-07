@@ -21,6 +21,7 @@ from .. import executor
 from .. import githooks
 from .. import models as m
 from .. import playinspect
+from .. import repofiles
 from .. import repodetect
 from .. import runner
 from .. import store as s
@@ -148,7 +149,7 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
         jobs = {j.id for j in all_jobs(db, who)}
         cutoff = time.time() - FAILED_DAYS * 86400
         seen: set[str] = set()
-        recent = db.scalars(select(m.Run).where(m.Run.started_at >= cutoff, m.Run.status.notin_(("approval", "rejected")))
+        recent = db.scalars(select(m.Run).where(m.Run.started_at >= cutoff, m.Run.status.notin_(("approval", "rejected", "queued")))
                             .order_by(m.Run.no.desc()))
         for r in recent:
             if r.job_id in seen or r.job_id not in jobs:
@@ -234,6 +235,14 @@ class ComposeIn(BaseModel):
     key: str = ""
 
 
+class RepoSourceIn(BaseModel):
+    """Where a file + script job's files come from at each deploy: a compose file's folder in a Git repo. url "": none."""
+    url: str = ""
+    branch: str = "main"
+    path: str = ""
+    key: str = ""
+
+
 class EditorsIn(BaseModel):
     groups: list[str] = []  # group ids
     members: list[str] = []  # member emails
@@ -299,6 +308,8 @@ class JobIn(BaseModel):
     compose: ComposeIn | None = None  # a Docker Compose app: Wharfline writes the script (playbook.source must be "script")
     runUser: str = ""  # the server account the job runs as on each server; empty: the inventory's account
     buildRepos: list[BuildRepoIn] | None = None  # None: none on create, keep the saved ones on edit
+    repoSource: RepoSourceIn | None = None  # file + script jobs; None: none on create, keep it on edit
+    detectChanges: bool | None = None  # ask before deploying repo files that changed; None: off on create, keep on edit
     links: list[LinkIn] | None = None  # web links of the deployed service. None: none on create, keep the saved ones on edit
 
 
@@ -324,7 +335,7 @@ NO_EDIT = "이 작업을 고칠 권한이 없어요."
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "build": "빌드 레포", "links": "링크",
+    "editors": "편집 권한", "hook": "자동 배포", "build": "빌드 레포", "links": "링크", "detect": "변경 감지",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -602,6 +613,11 @@ def resolve_playbook(db: Session, body: JobIn) -> tuple[m.Repo | None, str | Non
             if not compose_path_ok(path):
                 raise HTTPException(400, BAD_COMPOSE_PATH)
             repo = s.ensure_git_repo(db, body.compose.url, body.compose.branch, body.compose.key.strip())
+        elif body.compose is None and body.repoSource is not None and body.repoSource.url.strip():
+            path = body.repoSource.path.strip()
+            if not s.PLAYBOOK_PATH_RE.match(path) or not (bundles.is_compose_name(path) or repodetect.is_prod_name(path)):
+                raise HTTPException(400, "가져올 compose 파일의 경로를 확인해 주세요. 예: docker-compose.yml, deploy/compose.prod.yaml")
+            repo = s.ensure_git_repo(db, body.repoSource.url, body.repoSource.branch, body.repoSource.key.strip())
     elif pb.source == "builtin":
         if not ref:
             raise HTTPException(400, "기본 플레이북은 띄울 이미지가 있어야 해요.")
@@ -807,6 +823,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         inventory=body.inventory, targets=body.targets, env=env_name, hook=body.hook, hook_rule=check_hook_rule(body.hookRule), protected=body.protected,
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None,
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
+        detect_changes=bool(body.detectChanges) and repo is not None and script is not None,
     )
     refs = buildrepos.refs_of(ref, extras)
     job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
@@ -843,6 +860,9 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         raise HTTPException(403, "sudo_required")
 
     repo, path, ref, tag, script, service_path = resolve_playbook(db, body)
+    if script is not None and body.compose is None and body.repoSource is None and repofiles.from_repo(job) and not job.compose:
+        repo, path = db.scalar(select(m.Repo).where(m.Repo.name == job.repo)), job.book  # not sent: kept
+    detect = job.detect_changes if body.detectChanges is None else body.detectChanges
     db.flush()
     files = None if script is None else job.files if body.files is None else bundles.check_files([f.model_dump() for f in body.files])
     if body.playbook.source == "upload":
@@ -880,6 +900,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "hook": (body.hook, check_hook_rule(body.hookRule)), "protected": body.protected, "lock": body.lock, "rollback": body.rollback,
         "vars": (play_vars or [], secret_vars),  # secret values are compared, never logged
         "runUser": check_run_user(body.runUser),
+        "detect": bool(detect) and repo is not None and script is not None,
         "build": buildrepos.refit(job.build_repos, ref, extra_images) if body.buildRepos is None
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
     }
@@ -891,6 +912,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "vars": ([list(x) for x in job.play_vars or []], current_secret),
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
+        "detect": job.detect_changes,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
     new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
@@ -910,6 +932,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.play_vars = play_vars
     job.run_user = new["runUser"]
     job.build_repos = new["build"]
+    job.detect_changes = new["detect"]
     job.links = new["links"]
     share_links(db, job, old["build"])
 
@@ -931,9 +954,9 @@ def delete_job(job_id: str, db: Session = Depends(get_db)):
     job = seen_job(db, job_id, me)
     if not s.can_edit(me, job) or (job.protected and not s.can(me, "run_protected")):
         raise HTTPException(403, NO_EDIT)
-    busy = db.scalar(select(m.Run.no).where(m.Run.job_id == job.id, m.Run.status.in_(("run", "approval"))).limit(1))
+    busy = db.scalar(select(m.Run.no).where(m.Run.job_id == job.id, m.Run.status.in_(("run", "approval", "queued"))).limit(1))
     if busy:
-        raise HTTPException(400, f"#{busy} 실행이 진행 중이거나 승인을 기다리고 있어 지울 수 없어요. 끝나거나 취소된 뒤에 지워 주세요.")
+        raise HTTPException(400, f"#{busy} 실행이 진행 중이거나 승인이나 차례를 기다리고 있어 지울 수 없어요. 끝나거나 취소된 뒤에 지워 주세요.")
     s.log_act(db, "배포 작업 삭제", job.name, "warn")
     db.delete(job)  # file versions and secret playbook variables go with it (ON DELETE CASCADE)
     db.commit()
@@ -1010,6 +1033,24 @@ class RunIn(BaseModel):
     groups: list[str] = []
     rollback: bool = False
     extraTags: dict[str, str] = {}  # {VAR: tag} for extra images; missing ones keep their current tag
+    repoDigest: str = ""  # the repo files the dialog showed and someone confirmed (repofiles.Sync.digest)
+
+
+class RepoCheckIn(BaseModel):
+    tag: str = "latest"
+    extraTags: dict[str, str] = {}
+
+
+@router.post("/jobs/{job_id}/repo-check", dependencies=[Depends(require("run"))])
+async def repo_check(job_id: str, body: RepoCheckIn, db: Session = Depends(get_db)):
+    """What a deploy would take from the job's repo: the commit, the files that differ, variables the .env lacks."""
+    job = seen_job(db, job_id, s.current_member(db))
+    if not repofiles.from_repo(job):
+        raise HTTPException(400, "저장소에서 파일을 가져오는 작업이 아니에요.")
+    try:
+        return (await repofiles.check(db, job, body.tag.strip() or "latest", body.extraTags)).view(job)
+    except repofiles.SyncError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/jobs/{job_id}/runs", dependencies=[Depends(require("run"))])
@@ -1039,9 +1080,17 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
     trigger = "되돌리기" if body.rollback else "수동 실행"
     me = s.current_member(db)
     email = me.email if me else None
+    if repofiles.from_repo(job):  # take the files from the repo now, before anything starts
+        try:
+            sync = await repofiles.check(db, job, tag, body.extraTags)
+        except repofiles.SyncError as e:
+            raise HTTPException(400, str(e)) from e
+        if job.detect_changes and sync.changes and body.repoDigest != sync.digest:
+            raise HTTPException(409, "저장소 파일이 바뀌었어요. 배포 창에서 바뀐 내용을 확인해 주세요.")
+        repofiles.apply(db, job, sync)
+        j = job.to_dict()
     if job.protected and not s.can(me, "run_protected"):
         return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags)
-    check_lock(job)
     return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags)
 
 
@@ -1258,7 +1307,7 @@ def get_run(no: int, db: Session = Depends(get_db), scope: set[str] | None = Dep
         base.update(method=runner.method_label(j), playbook=j["playbook"], image=job.image, inventory=job.inventory)
         built = githooks.build_for_tag(db, job.build_repos, job.image, rec.tag, scope) if job.image else None
         base["build"] = built.to_dict() if built else None
-    if rec.status in ("approval", "rejected"):  # never started: nothing to show yet
+    if rec.status in ("approval", "rejected", "queued"):  # never started: nothing to show yet
         return {**base, "live": False, "events": []}
     if no in runner.live:
         return {**base, "live": not runner.live[no]["done"], "events": runner.live[no]["events"]}
@@ -1346,7 +1395,10 @@ async def stream_events(request: Request, since: int | None = None):
 
 @router.post("/runs/{no}/cancel", dependencies=[Depends(require("run"))])
 def cancel(no: int, db: Session = Depends(get_db)):
-    seen_run(db, no, s.current_member(db))
+    rec = seen_run(db, no, s.current_member(db))
+    if rec.status == "queued":
+        runner.cancel_queued(db, rec, s.actor_name(db))
+        return {"ok": True}
     if not runner.cancel_run(no, s.actor_name(db)):
         raise HTTPException(400, "이미 끝난 실행이에요.")
     return {"ok": True}
@@ -1361,25 +1413,21 @@ def pending(db: Session, no: int) -> m.Run:
     return rec
 
 
-def check_lock(job: m.Job) -> None:
-    """동시 실행 잠금: one run at a time per job, so two runs never replace each other's containers."""
-    no = runner.active_run(job.id) if job.lock else None
-    if no is not None:
-        raise HTTPException(409, f"이 작업은 지금 #{no}이(가) 실행 중이에요. 끝난 뒤 다시 실행해 주세요.")
-
-
 @router.post("/runs/{no}/approve", dependencies=[Depends(require("approve"))])
 async def approve(no: int, db: Session = Depends(get_db)):  # async: the runner schedules a task on the event loop
     rec = pending(db, no)
     job = db.get(m.Job, rec.job_id)
     if not job:
         raise HTTPException(400, "작업이 지워져서 실행할 수 없어요.")
-    check_lock(job)
     me = s.current_member(db)
     rec.decided_by, rec.decided_at = me.email, datetime.now(timezone.utc)
     s.log_act(db, "배포 승인", f"{rec.job} #{no} · {rec.tag} · 요청 {rec.by}")
     j = job.to_dict()
-    return runner.launch(db, rec, j, runner.run_groups(db, rec, j), note=f"승인: {me.name} · 요청: {rec.by}")
+    note = f"승인: {me.name} · 요청: {rec.by}"
+    ahead = runner.waits_for(db, j)  # another run of the job plays or waits: this one goes after it
+    if ahead:
+        return runner.enqueue(db, rec, ahead, note=note)
+    return runner.launch(db, rec, j, runner.run_groups(db, rec, j), note=note)
 
 
 @router.post("/runs/{no}/reject", dependencies=[Depends(require("approve"))])

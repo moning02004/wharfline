@@ -421,9 +421,13 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const [neededFile, setNeededFile] = useState<{ path: string; guide: GuideId } | null>(null); // an applied example's file, until uploaded
   const isRepo = pb && (pb.kind === "git" || pb.kind === "local");
   const repoCompose = !!job?.compose && !!job.composePath;
-  const [url, setUrl] = useState(isRepo || repoCompose ? pb!.url : "");
-  const [branch, setBranch] = useState(isRepo || repoCompose ? pb!.branch : "main");
-  const [path, setPath] = useState(isRepo ? pb.path : repoCompose ? job!.composePath! : "");
+  const src = job?.repoSource ?? null; // a file + script job's repo folder
+  const [url, setUrl] = useState(isRepo || repoCompose ? pb!.url : src?.url ?? "");
+  const [branch, setBranch] = useState(isRepo || repoCompose ? pb!.branch : src?.branch ?? "main");
+  const [path, setPath] = useState(isRepo ? pb.path : repoCompose ? job!.composePath! : src?.path ?? "");
+  // File + script jobs: take the files from the repo at each deploy; 변경 감지: ask when they changed.
+  const [takeFromRepo, setTakeFromRepo] = useState(!!src);
+  const [detect, setDetect] = useState(job?.detectChanges ?? false);
   const [steps, setSteps] = useState<StepDraft[]>(() => (job?.script ?? []).map((st) => ({ ...st, id: ++stepSeq })));
   const [servicePath, setServicePath] = useState(job?.servicePath ?? "");
   const [runUser, setRunUser] = useState(job?.runUser ?? "");
@@ -688,6 +692,12 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           const sp = servicePath.trim().replace(/\/+$/, "");
           if (servicePath.trim() && (!sp || !SERVICE_PATH_RE.test(sp))) return "배포 폴더는 /srv/api-server처럼 /로 시작하는 폴더예요. ..은 쓸 수 없어요.";
         }
+        if (source === "script" && takeFromRepo) {
+          if (!/^(git@|ssh:\/\/|https?:\/\/)/.test(url.trim())) return "가져올 저장소 주소를 확인해 주세요. 예: https://github.com/org/app.git";
+          if (ssh && !reused && (!key || key === NO_KEY)) return "SSH 주소는 SSH 키가 있어야 해요. 키를 고르거나 HTTPS 주소를 넣어 주세요.";
+          if (!/(^|\/)(docker-)?compose([.-](prod|production|prd|live|release|deploy|deployment))?\.ya?ml$/i.test(path.trim()))
+            return "가져올 compose 파일의 경로를 적어 주세요. 예: docker-compose.yml, deploy/compose.prod.yaml";
+        }
         return validateStep("env"); // 배포 holds the .env too
       case "image": {
         if (source === "builtin" && !image.trim()) return "기본 플레이북은 띄울 이미지가 있어야 해요. 변수 이름을 비운 이미지를 넣어 주세요.";
@@ -843,6 +853,9 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     ...(copying ? { copySecretVarsFrom: source === "git" && copySecrets && secretVars === null ? job.id : null } : {}),
     hook,
     hookRule,
+    // File + script jobs: where the files come from; { url: "" } takes it off.
+    ...(source === "script" ? { repoSource: takeFromRepo ? { url: url.trim(), branch: branch.trim() || "main", path: path.trim(), key: reused ? NO_KEY : key } : { url: "" } } : {}),
+    detectChanges: ((source === "script" && takeFromRepo) || (source === "compose" && composeFrom === "git")) && detect,
     buildRepos: usedRepos.map((r) => ({ url: r.url.trim(), branch: r.branch.trim(), images: pickedImages(r, imageChoices), on: r.on })),
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     protected: prot,
@@ -1070,7 +1083,14 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     toast(add.length ? `.env의 변수 ${add.length}개를 환경 변수에 더했어요` : ".env의 변수는 이미 다 들어 있어요");
   };
   /** 저장소에서 자동으로 채우기: the draft's files, script and .env names replace what the form has. */
-  const applyDraft = (d: RepoDraft) => {
+  const applyDraft = (d: RepoDraft, from: { url: string; branch: string; key: string }) => {
+    if (d.kind === "compose" && d.composePath) {
+      setTakeFromRepo(true);
+      setUrl(from.url);
+      setBranch(from.branch);
+      setPath(d.composePath);
+      setKey(from.key || NO_KEY);
+    }
     let next: BundleFile[] = d.files.map((x) => ({ ...x }));
     // Images the repo builds itself follow a version: their written tag becomes ${NAME_TAG}, as 변수로 바꾸기 does.
     for (const fi of findFileImages(next).filter((x) => x.fixed && x.var && d.own.includes(x.ref)))
@@ -1200,6 +1220,14 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const missingFile = neededFile && !files.some((x) => fileServes(x.path, neededFile)) ? neededFile : null;
 
   // 배포 page: under the servers, the folder on them and the files put there.
+  const detectField = (
+    <Check
+      checked={detect}
+      onChange={setDetect}
+      title="변경 감지"
+      desc="지난 배포 이후 저장소 파일이 바뀌었으면, 배포 창에서 바뀐 내용을 확인해야 배포돼요. 자동 배포는 승인을 기다려요. 끄면 바뀐 파일이 그대로 배포돼요."
+    />
+  );
   const deployFiles = (
     <>
       <Field
@@ -1229,6 +1257,22 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
         </Field>
       ) : (
         <>
+          <Field
+            label={
+              <>
+                저장소에서 가져오기 <span className="text-muted font-normal text-[12.5px]">선택</span>
+              </>
+            }
+            hint="켜면 배포할 때마다 저장소의 compose 파일 폴더에서 compose 파일, override 파일, compose가 가리키는 파일을 새로 가져와요. 배포하는 버전과 같은 Git 태그가 있으면 그 태그의 파일, 없으면 브랜치의 파일이에요. 여기서 고친 파일은 다음 배포 때 저장소 것으로 바뀌어요."
+          >
+            <Switch checked={takeFromRepo} onChange={setTakeFromRepo} label="배포할 때 저장소에서 가져오기" />
+            {takeFromRepo && (
+              <>
+                {gitFields("compose 파일 경로", "deploy/docker-compose.yml", "https://github.com/org/app.git")}
+                {detectField}
+              </>
+            )}
+          </Field>
           <FileBundleField
             jobId={editing ? job.id : null}
             filesVer={job?.filesVer ?? null}
@@ -1338,6 +1382,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     </Button>
                     <Hint>배포할 때마다 그 버전 태그의 파일을 저장소에서 받아요. 태그가 없으면 이 브랜치의 파일을 써요.</Hint>
                   </div>
+                  {detectField}
                   {composeText && <pre className="m-0 max-h-[180px] overflow-auto scroll-soft rounded-lg bg-surface-2 border border-line p-3 font-mono text-[12px]">{composeText}</pre>}
                   <ComposePreview content={composeText} servicePath={servicePath} jobName={name} />
                 </>

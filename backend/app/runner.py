@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from . import executor
 from . import githooks
+from . import repofiles
 from . import notify
 from . import models as m
 from . import store as s
@@ -416,7 +417,8 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
                 status=status, by=s.actor_name(db), trigger=trigger, time="방금", started_at=time.time(), duration="-", steps=step_names,
                 requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"), build_id=build_id)
     db.add(rec)
-    mark_job(db, job["id"], status)
+    if status != "queued":  # a queued run waits behind one the job list already shows as running
+        mark_job(db, job["id"], status)
     db.flush()
     db.add_all(m.RunBuild(run_no=no, **b) for b in builds or [])
     return rec
@@ -538,6 +540,17 @@ async def _auto_after(job_id: str) -> None:
         if not [h for h in s.target_hosts(s.inv_of(db, j), j["targets"]) if not s.host_skip(h)]:
             return
         main = p["tag"] or (job.tag_now if job.tag_now not in ("", "-") else job.default_tag)
+        ask = False
+        if repofiles.from_repo(job):  # the repo's files go out with it; when they changed, maybe someone looks first
+            try:
+                sync = await repofiles.check(db, job, main, p["extra"])
+            except repofiles.SyncError as e:
+                s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {e}", "warn")
+                db.commit()
+                return
+            ask = job.detect_changes and bool(sync.changes)
+            repofiles.apply(db, job, sync)
+            j = job.to_dict()
         missing = await _missing_at_registry(db, j, p["tag"], p["extra"])
         if missing:
             s.log_act(db, "자동 배포 건너뜀", f"{job.name} · 레지스트리에 없는 태그: {', '.join(missing)}", "warn")
@@ -545,7 +558,10 @@ async def _auto_after(job_id: str) -> None:
             return
         trigger = p.get("trigger") or "새 이미지 push"
         builds = run_builds(p["brought"])
-        if job.protected:
+        if ask:
+            s.log_act(db, "배포 승인 필요", f"{job.name} · 저장소 파일이 바뀌어 확인이 필요해요", "warn")
+            trigger = f"{trigger} · 저장소 파일 바뀜"
+        if job.protected or ask:
             request_approval(db, j, j["targets"], main, trigger, None, extra_tags=p["extra"], build_id=p.get("build"), builds=builds)
         else:
             start_run(db, j, j["targets"], main, trigger, extra_tags=p["extra"], build_id=p.get("build"), builds=builds)
@@ -568,8 +584,91 @@ async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, ext
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,
               extra_tags: dict[str, str] | None = None, build_id: int | None = None, builds: list[dict[str, Any]] | None = None) -> dict:
-    rec = create_run(db, job, groups, requested_tag, trigger, requested_by=requested_by, extra_tags=extra_tags, build_id=build_id, builds=builds)
+    """Start a run now, or queue it behind the job's run playing now (동시 실행 잠금). Commits."""
+    ahead = waits_for(db, job)
+    rec = create_run(db, job, groups, requested_tag, trigger, status="queued" if ahead else "run", requested_by=requested_by,
+                     extra_tags=extra_tags, build_id=build_id, builds=builds)
+    if ahead:
+        return enqueue(db, rec, ahead, requested_tag)
     return launch(db, rec, job, groups, requested_tag)
+
+
+# ---------- queued runs: one after another per job ----------
+
+QUEUE_TICK = float(os.environ.get("WHARFLINE_QUEUE_TICK", "1"))
+
+
+def waits_for(db: Session, job: dict, no: int | None = None) -> int | None:
+    """The run a new run of this job (or queued run `no`) goes after: the last one queued ahead of it, else the one playing.
+
+    Only with 동시 실행 잠금 on; with it off runs of a job may overlap (servers still take one deploy at a time).
+    """
+    if not job.get("lock"):
+        return None
+    q = select(m.Run.no).where(m.Run.job_id == job["id"], m.Run.status == "queued")
+    if no is not None:
+        q = q.where(m.Run.no < no)
+    return db.scalar(q.order_by(m.Run.no.desc()).limit(1)) or active_run(job["id"])  # the last one in line
+
+
+def enqueue(db: Session, rec: m.Run, ahead: int, requested_tag: str | None = None, note: str | None = None) -> dict:
+    """Leave the run queued and start it when the runs ahead of it end. Commits."""
+    rec.status, rec.time = "queued", "방금"
+    s.log_act(db, "배포 대기", f"{rec.job} #{rec.no} · {rec.tag} · #{ahead} 다음", "warn")
+    db.commit()
+    asyncio.get_running_loop().create_task(_wait_turn(rec.no, requested_tag, note))
+    return {"no": rec.no, "tag": rec.tag, "steps": rec.steps or [], "status": "queued", "after": ahead}
+
+
+async def _wait_turn(no: int, requested_tag: str | None = None, note: str | None = None) -> None:
+    """Start queued run `no` once nothing of its job plays or waits ahead of it; a cancel or a deleted job ends the wait."""
+    while True:
+        await asyncio.sleep(QUEUE_TICK)
+        try:
+            with SessionLocal() as db:
+                rec = db.get(m.Run, no)
+                if not rec or rec.status != "queued":
+                    return
+                job = db.get(m.Job, rec.job_id)
+                if not job:
+                    rec.status, rec.time = "cancel", "방금"
+                    rec.log = [{"t": "line", "c": "y", "text": "! 작업이 지워져서 대기 중이던 배포를 취소했어요.", "ts": s.now_hms()},
+                               {"t": "done", "status": "cancel", "duration": "-"}]
+                    db.commit()
+                    return
+                j = job.to_dict()
+                if waits_for(db, j, no) is not None:
+                    continue
+                # no await from the check to launch(): it registers the run as playing before anything else looks
+                launch(db, rec, j, run_groups(db, rec, j), requested_tag, note)
+                return
+        except Exception as e:  # noqa: BLE001 - a queued run must not wait forever on an error
+            with SessionLocal() as db:
+                rec = db.get(m.Run, no)
+                if rec and rec.status == "queued":
+                    rec.status, rec.time = "bad", "방금"
+                    rec.log = [{"t": "line", "c": "r", "text": f"✘ 대기 중이던 배포를 시작하지 못했어요: {type(e).__name__}: {e}", "ts": s.now_hms()},
+                               {"t": "done", "status": "bad", "duration": "-"}]
+                    db.commit()
+            return
+
+
+def cancel_queued(db: Session, rec: m.Run, by: str) -> None:
+    """Cancel a run that is still waiting its turn: it never started, so nothing on the servers changes. Commits."""
+    rec.status, rec.time, rec.duration = "cancel", "방금", "-"
+    rec.log = [{"t": "line", "c": "y", "text": f"! {by}님이 대기 중이던 배포를 취소했어요. 서버는 바뀌지 않았어요.", "ts": s.now_hms()},
+               {"t": "done", "status": "cancel", "duration": "-"}]
+    s.log_act(db, "배포 취소", f"{rec.job} #{rec.no} · {rec.tag} · 대기 중", "warn")
+    db.commit()
+
+
+def resume_queued() -> None:
+    """After a restart: queued runs wait again (the runs they waited for were marked interrupted)."""
+    with SessionLocal() as db:
+        nos = list(db.scalars(select(m.Run.no).where(m.Run.status == "queued").order_by(m.Run.no)))
+    loop = asyncio.get_running_loop()
+    for no in nos:
+        loop.create_task(_wait_turn(no))
 
 
 def request_approval(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None,

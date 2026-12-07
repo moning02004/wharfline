@@ -139,7 +139,7 @@ def wait_run(client, no: int, timeout: float = 10) -> dict:
     end = time.time() + timeout
     while time.time() < end:
         run = client.get(f"/api/runs/{no}").json()
-        if run["status"] != "run":
+        if run["status"] not in ("run", "queued"):
             return run
         time.sleep(0.05)
     raise AssertionError(f"run #{no} did not finish in {timeout}s")

@@ -15,7 +15,7 @@ from .db import SessionLocal, engine
 from .prestart import alembic_config
 from . import githooks, notify
 from .routers import admin, agent, auth, deploy, envs, integrations, notifications, resources
-from .runner import mark_interrupted
+from .runner import mark_interrupted, resume_queued
 
 log = logging.getLogger("wharfline")
 
@@ -56,6 +56,7 @@ async def lifespan(_: FastAPI):
     check_keys()
     with SessionLocal() as db:
         mark_interrupted(db)
+    resume_queued()
     yield
 
 

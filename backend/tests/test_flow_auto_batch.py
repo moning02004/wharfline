@@ -85,10 +85,6 @@ def test_a_push_during_a_run_deploys_after_it_on_top_of_it(client, login, monkey
     first = _runs(client, before)[0]
     assert first["status"] == "run"
 
-    # a manual run is refused while it plays (동시 실행 잠금)
-    r = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "-", "groups": []})
-    assert r.status_code == 409 and f"#{first['no']}" in r.json()["detail"]
-
     _push(client, secret, "batch-frontend", "v2.1.0")  # arrives mid-run: waits for it
     runs = _wait_runs(client, before, 2, timeout=20)
     a, b = wait_run(client, runs[0]["no"], timeout=20), wait_run(client, runs[1]["no"], timeout=20)
@@ -96,3 +92,55 @@ def test_a_push_during_a_run_deploys_after_it_on_top_of_it(client, login, monkey
     # the second run keeps the backend the first one deployed, and brings the new frontend
     assert b["extraTags"] == {"BACKEND": "v2.1.0", "FRONTEND": "v2.1.0"}
     assert b["no"] > a["no"]
+
+
+def test_a_run_started_while_one_plays_waits_its_turn(client, login, monkeypatch):
+    """동시 실행 잠금: a second run (manual or by the system) is queued, not refused, and starts when the first ends."""
+    secret = _secret()
+    job = _job(client)
+    monkeypatch.setattr(runner, "PACE", 0.3)
+    monkeypatch.setattr(runner, "QUEUE_TICK", 0.05)
+    before = last_run_no(client)
+
+    _push(client, secret, "batch-backend", "v3.0.0")
+    end = time.time() + 5
+    while not _runs(client, before) and time.time() < end:
+        time.sleep(0.02)
+    first = _runs(client, before)[0]
+    assert first["status"] == "run"
+
+    r = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "-", "groups": [], "extraTags": {"BACKEND": "v3.0.0"}})
+    assert r.status_code == 200, r.text
+    second = r.json()
+    assert second["status"] == "queued" and second["after"] == first["no"]
+    r = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "-", "groups": [], "extraTags": {"BACKEND": "v3.0.0"}})
+    third = r.json()
+    assert third["status"] == "queued" and third["after"] == second["no"]  # in line behind the queued one
+    assert client.get(f"/api/runs/{second['no']}").json()["status"] == "queued"
+
+    a = wait_run(client, first["no"], timeout=20)
+    b = wait_run(client, second["no"], timeout=20)
+    c = wait_run(client, third["no"], timeout=20)
+    assert a["status"] == b["status"] == c["status"] == "ok"
+    from app import models as m
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        started = [db.get(m.Run, n).started_at for n in (first["no"], second["no"], third["no"])]
+    assert started == sorted(started)  # one after another, in the order asked
+
+
+def test_a_queued_run_can_be_cancelled_before_it_starts(client, login, monkeypatch):
+    job = _job(client)
+    monkeypatch.setattr(runner, "PACE", 0.3)
+    monkeypatch.setattr(runner, "QUEUE_TICK", 0.05)
+    first = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "-", "groups": []}).json()
+    queued = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "-", "groups": []}).json()
+    assert first["status"] == "run" and queued["status"] == "queued"
+
+    assert client.post(f"/api/runs/{queued['no']}/cancel").status_code == 200
+    run = client.get(f"/api/runs/{queued['no']}").json()
+    assert run["status"] == "cancel"
+    wait_run(client, first["no"], timeout=20)
+    time.sleep(0.3)
+    assert client.get(f"/api/runs/{queued['no']}").json()["status"] == "cancel"  # never started afterwards

@@ -351,6 +351,8 @@ class Job(Base):
     # (app/buildrepos.py).
     build_repos: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     links: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)  # web links of the deployed service: [{name, url}]
+    # Files from a repo (app/repofiles.py): when they changed there, a deploy waits for someone to look at them.
+    detect_changes: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
     def to_dict(self) -> dict[str, Any]:
@@ -375,6 +377,10 @@ class Job(Base):
                 "runUser": self.run_user,
                 "buildRepos": [dict(x) for x in self.build_repos or []],
                 "links": [dict(x) for x in self.links or []],
+                # A file + script job whose files come from a repo folder (repofiles); the Compose app has composePath.
+                "repoSource": {"url": r.url, "branch": r.branch, "path": self.book}
+                if self.script is not None and not self.compose and self.repo and self.book and r else None,
+                "detectChanges": self.detect_changes,
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
                 "createdBy": self.created_by}

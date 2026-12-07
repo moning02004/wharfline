@@ -38,7 +38,7 @@ const isSsh = (url: string) => /^(git@|ssh:\/\/)/.test(url.trim());
  * 저장소에서 자동으로 채우기: pick a Git repo, Wharfline reads it and drafts the job (files, script, .env names, the
  * images to follow). Nothing is saved until the job is; the draft only fills the form.
  */
-export function RepoAutofill({ onApply }: { onApply: (d: RepoDraft) => void }) {
+export function RepoAutofill({ onApply }: { onApply: (d: RepoDraft, from: { url: string; branch: string; key: string }) => void }) {
   const { toast, openModal } = useApp();
   const rules = (
     <button
@@ -227,7 +227,7 @@ export function RepoAutofill({ onApply }: { onApply: (d: RepoDraft) => void }) {
                 variant="primary"
                 icon="check"
                 onClick={() => {
-                  onApply(draft);
+                  onApply(draft, { url: url.trim(), branch: branch.trim() || "main", key: reused ? "" : key });
                   setOpen(false);
                   setDraft(null);
                 }}

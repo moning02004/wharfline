@@ -144,7 +144,7 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
     waiting = [j for j in expected if j.id in runner.pending and j.id not in all_jobs]
     if any(r.status == "run" for r in runs):
         return done("deploying", STARTING, False)
-    if waiting or (not brought and expected and time.time() - b.updated_at < WAIT_WINDOW):
+    if waiting or any(r.status == "queued" for r in runs) or (not brought and expected and time.time() - b.updated_at < WAIT_WINDOW):
         return done("waiting_deploy", STARTING, False)
     if any(r.status == "approval" for r in runs):
         return done("waiting_approval", "빌드가 완료되었어요. Owner나 Admin이 승인하면 배포를 시작합니다.", False)

@@ -1,5 +1,6 @@
-/** "approval": waiting for an Owner/Admin to approve a protected job; "rejected": they said no. */
-export type Status = "ok" | "bad" | "run" | "cancel" | "warn" | "approval" | "rejected";
+/** "approval": waiting for an Owner/Admin to approve a protected job; "rejected": they said no;
+ *  "queued": waiting for the job's run playing now to end (동시 실행 잠금), then it starts by itself. */
+export type Status = "ok" | "bad" | "run" | "cancel" | "warn" | "approval" | "rejected" | "queued";
 export type Role = "Owner" | "Admin" | "Deployer" | "Viewer";
 
 export interface Me {
@@ -147,6 +148,10 @@ export interface Job {
   filesVer: number | null;
   /** Watched images besides the main one: $VAR_IMAGE, $VAR_TAG, $VAR_IMAGE_REF. */
   extraImages: ExtraImage[];
+  /** A file + script job whose files come from a compose file's folder in a Git repo at each deploy. */
+  repoSource?: { url: string; branch: string; path: string } | null;
+  /** Repo files that changed wait for someone to look at them before they deploy. */
+  detectChanges?: boolean;
   /** Services of the job's compose / Kubernetes files that run each image, by "<ref>|<variable>" ("" for the main one). */
   imageServices?: Record<string, string[]>;
   inventory: string;
@@ -245,6 +250,16 @@ export interface BuildRepo {
   on: "build" | "tag";
   /** Someone has to say which images it builds; auto-deploy waits until then. */
   check: boolean;
+}
+
+/** What a deploy would take from the job's repo (POST /jobs/:id/repo-check). */
+export interface RepoCheck {
+  ref: string;
+  commit: string;
+  changes: { path: string; status: "added" | "changed" | "removed"; diff: string[]; cut: boolean }[];
+  newVars: string[];
+  digest: string;
+  detect: boolean;
 }
 
 export interface ExtraImage {

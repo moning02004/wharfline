@@ -658,13 +658,10 @@ async def connect_agents(plan: Plan, out: Out) -> list[Target]:
             out.line("r", f"unreachable: [{t.name}] 에이전트가 {int(AGENT_WAIT)}초 안에 연결되지 않았어요. "
                           "서버가 켜져 있는지, 서버에서 `docker ps`로 wharfline-agent가 도는지 확인해 주세요.")
             continue
-        holder = BUSY.get(t.addr)
-        if holder is not None and holder != plan.no:
-            out.line("r", f"failed: [{t.name}] 실행 #{holder}이(가) 이 서버에 배포하는 중이에요. 끝난 뒤 다시 실행해 주세요.")
-            continue
-        BUSY[t.addr] = plan.no
-        out.line("g", f"ok: [{t.name}] 에이전트 연결됨 · 서버 계정 {t.user}")
         ok.append(t)
+    await wait_servers(plan, ok, out)
+    for t in ok:
+        out.line("g", f"ok: [{t.name}] 에이전트 연결됨 · 서버 계정 {t.user}")
     for name, reason in plan.skipped:
         out.line("y", f"skipping: [{name}] {reason}")
     return ok
@@ -693,6 +690,31 @@ class AgentConn:
         r = await HUB.call(self.t.id, {"op": "write", "user": self.t.user, "files": payload}, 300)
         if not r.get("ok"):
             raise ValueError(r.get("error") or "파일을 쓰지 못했어요")
+
+
+BUSY_TICK = 1.0
+
+
+async def wait_servers(plan: Plan, targets: list[Target], out: Out) -> None:
+    """Take the servers for this run, waiting while another run deploys to any of them.
+
+    All of them are taken at once (no await between the check and the take), so two runs that share
+    servers never each hold half and wait on the other forever. A cancel stops the wait.
+    """
+    told: set[int] = set()
+    while True:
+        holders = {BUSY[t.addr]: t.name for t in targets if BUSY.get(t.addr) not in (None, plan.no)}
+        if not holders:
+            break
+        for no, name in holders.items():
+            if no not in told:
+                told.add(no)
+                out.line("y", f"대기: [{name}] 실행 #{no}이(가) 이 서버에 배포하는 중이에요. 끝나면 이어서 배포해요.")
+        await asyncio.sleep(BUSY_TICK)
+    for t in targets:
+        BUSY[t.addr] = plan.no
+    if told:
+        out.line("g", "앞선 배포가 끝나서 이어서 배포해요.")
 
 
 def _release(plan: Plan) -> None:

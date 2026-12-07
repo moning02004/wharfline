@@ -202,6 +202,12 @@ export function StatusPill({ status }: { status: Status }) {
       );
     case "rejected":
       return <Dot tone="bad">거절</Dot>;
+    case "queued":
+      return (
+        <Dot tone="accent" pulse>
+          차례 대기
+        </Dot>
+      );
     default:
       return <Dot tone="warn">주의</Dot>;
   }

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, errMsg } from "../lib/api";
+import { ApiError, api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
-import type { Build, Job, RunDetail, RunEvent, Status } from "../lib/types";
+import type { Build, Job, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { Icon } from "../components/Icon";
 import { EnvLink } from "./EnvModals";
 import { FileHistoryModal } from "./FileHistoryModal";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Button, Chip, Input, KV, Select, StatusPill, cx } from "../components/ui";
+import { Check, Button, Chip, Input, KV, Select, StatusPill, cx } from "../components/ui";
 
 /** Same rule as the server's TAG_RE. */
 const TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
@@ -212,15 +212,47 @@ function ConfirmRun({
   const ready = hosts.filter((h) => !h.skip);
   const tagOk = !hasImage || !tag || tag === "latest" || TAG_RE.test(tag); // empty only disables the button
 
+  // Jobs whose files come from a repo: what this deploy would take from it, read again when the versions change.
+  const fromRepo = !!job.repoSource || (!!job.compose && !!job.composePath);
+  const [repo, setRepo] = useState<{ check?: RepoCheck; error?: string; key: string } | null>(null);
+  const [seenRepo, setSeenRepo] = useState(""); // the digest someone said they looked at
+  const repoKey = JSON.stringify([tag, extraTags]);
+  const loadRepo = useCallback(() => {
+    if (!fromRepo) return;
+    const key = repoKey;
+    setRepo((r) => (r?.key === key ? r : { key }));
+    api.post<RepoCheck>(`/jobs/${job.id}/repo-check`, { tag: tag || "latest", extraTags }).then(
+      (check) => setRepo((r) => (r?.key === key ? { key, check } : r)),
+      (e) => setRepo((r) => (r?.key === key ? { key, error: errMsg(e) } : r)),
+    );
+  }, [fromRepo, job.id, repoKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const t = setTimeout(loadRepo, 400);
+    return () => clearTimeout(t);
+  }, [loadRepo]);
+  const repoCheck = repo?.key === repoKey ? repo.check : undefined;
+  const mustLook = !!repoCheck?.detect && repoCheck.changes.length > 0;
+  const repoOk = !fromRepo || (!!repoCheck && (!mustLook || seenRepo === repoCheck.digest));
+
   const go = async (useTag = tag, useExtra = extraTags) => {
     setBusy(true);
     try {
-      const r = await api.post<{ no: number; status: string }>(`/jobs/${job.id}/runs`, { tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && useTag === opt.tag });
+      const r = await api.post<{ no: number; status: string; after?: number }>(`/jobs/${job.id}/runs`, {
+        tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && useTag === opt.tag, repoDigest: repoCheck?.digest ?? "",
+      });
       if (r.status === "approval") onRequested();
-      else onStarted(r.no);
+      else {
+        if (r.status === "queued") toast(`#${r.after} 배포가 끝나면 이어서 시작해요`);
+        onStarted(r.no);
+      }
     } catch (e) {
       toast(errMsg(e));
       setBusy(false);
+      if (e instanceof ApiError && e.status === 409) {
+        setSeenRepo("");
+        setRepo(null);
+        loadRepo(); // the repo changed again: show what it holds now
+      }
     }
   };
 
@@ -470,6 +502,17 @@ function ConfirmRun({
             </div>
           </section>
         )}
+        {fromRepo && (
+          <RepoFilesSection
+            source={job.repoSource ?? { url: job.playbook.url, branch: job.playbook.branch, path: job.composePath ?? "" }}
+            loading={!repoCheck && !repo?.error}
+            error={repo?.key === repoKey ? repo.error : undefined}
+            check={repoCheck}
+            seen={!!repoCheck && seenRepo === repoCheck.digest}
+            onSeen={(v) => setSeenRepo(v && repoCheck ? repoCheck.digest : "")}
+            onRetry={loadRepo}
+          />
+        )}
         <section className="flex flex-col gap-2">
           <h4 className="m-0 text-[12px] font-semibold text-muted">
             배포 대상 <span className="font-medium">· {job.inventory} · {ready.length}대</span>
@@ -531,7 +574,7 @@ function ConfirmRun({
         <Button
           variant="primary"
           icon={needsApproval ? "lock" : "play"}
-          disabled={!ready.length || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk}
+          disabled={!ready.length || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk}
           onClick={() => go()}
           autoFocus
         >
@@ -539,6 +582,78 @@ function ConfirmRun({
         </Button>
       </ModalFoot>
     </>
+  );
+}
+
+/** What this deploy takes from the job's repo: the commit, the files that differ from the saved ones, .env gaps.
+ *  With 변경 감지 on, changed files must be looked at (a checkbox) before the deploy button works. */
+function RepoFilesSection({ source, loading, error, check, seen, onSeen, onRetry }: {
+  source: { url: string; branch: string; path: string };
+  loading: boolean;
+  error?: string;
+  check?: RepoCheck;
+  seen: boolean;
+  onSeen: (v: boolean) => void;
+  onRetry: () => void;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const label = { added: "추가", changed: "수정", removed: "삭제" } as const;
+  return (
+    <section className="flex flex-col gap-2">
+      <h4 className="m-0 text-[12px] font-semibold text-muted">
+        저장소 파일{" "}
+        <span className="font-medium font-mono" title={source.url}>
+          · {source.path}
+          {check ? ` @ ${check.ref} (${check.commit})` : ""}
+        </span>
+      </h4>
+      <div className="rounded-xl border border-line px-3.5 py-3 flex flex-col gap-2 text-[12.5px]">
+        {loading && <span className="text-muted">저장소를 읽는 중…</span>}
+        {error && (
+          <span className="flex items-center gap-2 text-bad">
+            {error}
+            <Button size="sm" variant="ghost" onClick={onRetry}>
+              다시 읽기
+            </Button>
+          </span>
+        )}
+        {check && !check.changes.length && <span className="text-muted">지난번과 같아요. 바뀐 파일이 없어요.</span>}
+        {check && check.changes.length > 0 && (
+          <>
+            <span className={check.detect ? "text-warn" : "text-muted"}>
+              지난번 이후 파일 {check.changes.length}개가 바뀌었어요.{check.detect ? " 확인한 뒤 배포해 주세요." : " 이 내용으로 배포돼요."}
+            </span>
+            <ul className="m-0 p-0 list-none flex flex-col gap-1">
+              {check.changes.map((c) => (
+                <li key={c.path} className="flex flex-col gap-1">
+                  <button type="button" className="self-start inline-flex items-center gap-2 text-left hover:text-fg" onClick={() => setOpen(open === c.path ? null : c.path)}>
+                    <Chip tone={c.status === "removed" ? "bad" : c.status === "added" ? "ok" : "warn"}>{label[c.status]}</Chip>
+                    <span className="font-mono">{c.path}</span>
+                    <span className="text-faint">{open === c.path ? "접기" : "보기"}</span>
+                  </button>
+                  {open === c.path && (
+                    <pre className="m-0 max-h-[240px] overflow-auto scroll-soft rounded-md border border-line bg-surface-2 px-3 py-2 text-[11.5px] leading-[1.55] font-mono">
+                      {c.diff.slice(2).map((l, i) => (
+                        <div key={i} className={l.startsWith("+") ? "text-ok" : l.startsWith("-") ? "text-bad" : l.startsWith("@@") ? "text-faint" : undefined}>
+                          {l || " "}
+                        </div>
+                      ))}
+                      {c.cut && <div className="text-faint">… 길어서 줄였어요</div>}
+                    </pre>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {check.detect && <Check checked={seen} onChange={onSeen} title="바뀐 내용을 확인했어요" />}
+          </>
+        )}
+        {check && check.newVars.length > 0 && (
+          <span className="text-warn">
+            환경 변수에 없는 변수가 있어요: <span className="font-mono">{check.newVars.join(", ")}</span>. 필요하면 환경 변수 세트에 넣어 주세요.
+          </span>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -739,17 +854,24 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
   const [elapsed, setElapsed] = useState(0);
   const logRef = useRef<HTMLDivElement>(null);
   const t0 = useRef(Date.now());
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let es: EventSource | null = null;
     let alive = true;
+    let again: ReturnType<typeof setTimeout> | undefined;
     api
       .get<RunDetail>(`/runs/${no}`)
       .then((r) => {
         if (!alive) return;
         setRun(r);
         setEvents(r.events);
+        if (r.status === "queued") {
+          again = setTimeout(() => setReload((n) => n + 1), 1500); // look again until its turn comes
+          return;
+        }
         if (r.live) {
+          t0.current = Date.now();
           es = new EventSource(`/api/runs/${no}/stream?since=${r.events.length}`);
           es.onmessage = (m) => {
             const ev = JSON.parse(m.data) as RunEvent;
@@ -766,8 +888,9 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
     return () => {
       alive = false;
       es?.close();
+      clearTimeout(again);
     };
-  }, [no, toast, refresh]);
+  }, [no, toast, refresh, reload]);
 
   const { steps, lines, done } = useMemo(() => {
     const steps: { state: StepState; d?: string }[] = (run?.steps ?? []).map(() => ({ state: "" }));
@@ -796,6 +919,10 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
   const cancel = async () => {
     try {
       await api.post(`/runs/${no}/cancel`);
+      if (queued) {
+        setReload((n) => n + 1);
+        refresh();
+      }
     } catch (e) {
       toast(errMsg(e));
     }
@@ -808,6 +935,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
     api.get<Artifact[]>(`/runs/${no}/artifacts`).then(setArtifacts, () => setArtifacts([]));
   }, [finished, no]);
   const waiting = run?.status === "approval";
+  const queued = run?.status === "queued";
   const short = run?.image?.split("/").pop();
 
   return (
@@ -907,6 +1035,9 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
               ⏸ 승인 대기 · {run?.requestedByName ?? run?.by ?? "자동 배포"}님이 요청했어요. Owner나 Admin이 승인하면 실행돼요.
             </div>
           )}
+          {queued && (
+            <div className="text-[#fcd34d]">⏳ 차례 대기 · 이 작업의 앞선 배포가 끝나면 바로 시작해요. 창을 닫아도 순서대로 진행돼요.</div>
+          )}
           {run?.status === "rejected" && (
             <div className="text-[#fca5a5]">✗ {run.decidedByName ?? "관리자"}님이 실행을 거절했어요. 서버에는 아무것도 바뀌지 않았어요.</div>
           )}
@@ -920,7 +1051,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
       </div>
       <ModalFoot between>
         <span className="text-faint text-xs">
-          {waiting ? "승인되기 전에는 서버에 접속하지 않아요." : "로그는 실행 기록에 저장돼요. 창을 닫아도 실행은 계속돼요."}
+          {waiting ? "승인되기 전에는 서버에 접속하지 않아요." : queued ? "차례가 오기 전에는 서버에 접속하지 않아요." : "로그는 실행 기록에 저장돼요. 창을 닫아도 실행은 계속돼요."}
         </span>
         <span className="flex gap-2">
           {artifacts.length > 0 && (
@@ -928,13 +1059,13 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
               가져온 파일 {artifacts.length}개
             </Button>
           )}
-          {run?.live && !done && can("run") && (
+          {(queued || (run?.live && !done)) && can("run") && (
             <Button variant="danger" onClick={cancel}>
-              실행 취소
+              {queued ? "대기 취소" : "실행 취소"}
             </Button>
           )}
           {waiting && can("approve") && <ApprovalButtons no={no} after={onClose} />}
-          {(done || (run && !run.live)) && !waiting && run?.jobId && can("run") && (
+          {(done || (run && !run.live)) && !waiting && !queued && run?.jobId && can("run") && (
             <Button
               icon="refresh"
               onClick={() => {
