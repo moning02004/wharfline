@@ -230,7 +230,6 @@ def _run(plan: executor.Plan, ran: list[str], deny_under: str | None = None, onl
                 agent.cancel()
     ok = asyncio.run(go())
     events = runner.live.pop(plan.no)["events"]
-    executor._release(plan)
     HUB.seen.clear()
     HUB.queues.clear()
     return ok, events

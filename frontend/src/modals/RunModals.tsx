@@ -242,7 +242,7 @@ function ConfirmRun({
       });
       if (r.status === "approval") onRequested();
       else {
-        if (r.status === "queued") toast(`#${r.after} 배포가 끝나면 이어서 시작해요`);
+        if (r.status === "queued") toast(r.after ? `#${r.after} 배포가 끝나면 이어서 시작해요` : "동시에 돌 수 있는 배포가 다 차서 대기해요. 자리가 나면 시작해요");
         onStarted(r.no);
       }
     } catch (e) {
@@ -307,7 +307,7 @@ function ConfirmRun({
       <Chip tone="ok">최신</Chip>
     ) : null;
 
-  const safety = [job.lock && "동시 실행 금지", job.rollback && "실패 시 이전 버전으로 되돌리기"].filter(Boolean) as string[];
+  const safety = [job.rollback && "실패 시 이전 버전으로 되돌리기"].filter(Boolean) as string[];
   const cta = waitForBuild
     ? "빌드 끝나길 기다리는 중…"
     : needsApproval
@@ -1036,7 +1036,13 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
             </div>
           )}
           {queued && (
-            <div className="text-[#fcd34d]">⏳ 차례 대기 · 이 작업의 앞선 배포가 끝나면 바로 시작해요. 창을 닫아도 순서대로 진행돼요.</div>
+            <div className="text-[#fcd34d]">
+              ⏳ 차례 대기 ·{" "}
+              {run?.queue?.after
+                ? `이 작업의 앞선 배포 #${run.queue.after}이(가) 끝나면 바로 시작해요.`
+                : `동시에 돌 수 있는 배포 ${run?.queue?.capacity ?? ""}개가 다 차 있어요. 자리가 나면 순서대로 시작해요.`}{" "}
+              창을 닫아도 순서대로 진행돼요.
+            </div>
           )}
           {run?.status === "rejected" && (
             <div className="text-[#fca5a5]">✗ {run.decidedByName ?? "관리자"}님이 실행을 거절했어요. 서버에는 아무것도 바뀌지 않았어요.</div>

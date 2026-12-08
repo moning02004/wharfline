@@ -1,5 +1,5 @@
 /** "approval": waiting for an Owner/Admin to approve a protected job; "rejected": they said no;
- *  "queued": waiting for the job's run playing now to end (동시 실행 잠금), then it starts by itself. */
+ *  "queued": waiting for the job's run ahead of it, or for a free slot (WHARFLINE_RUN_CAPACITY), then it starts by itself. */
 export type Status = "ok" | "bad" | "run" | "cancel" | "warn" | "approval" | "rejected" | "queued";
 export type Role = "Owner" | "Admin" | "Deployer" | "Viewer";
 
@@ -324,6 +324,8 @@ export interface RunDetail extends Run {
   image?: string;
   inventory?: string;
   build?: Build | null;
+  /** A queued run: the job's run it waits for (after), else a free slot out of capacity (WHARFLINE_RUN_CAPACITY). */
+  queue?: { after: number | null; capacity: number; playing: number };
 }
 
 export interface Registry {

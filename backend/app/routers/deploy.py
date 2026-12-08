@@ -1307,7 +1307,9 @@ def get_run(no: int, db: Session = Depends(get_db), scope: set[str] | None = Dep
         base.update(method=runner.method_label(j), playbook=j["playbook"], image=job.image, inventory=job.inventory)
         built = githooks.build_for_tag(db, job.build_repos, job.image, rec.tag, scope) if job.image else None
         base["build"] = built.to_dict() if built else None
-    if rec.status in ("approval", "rejected", "queued"):  # never started: nothing to show yet
+    if rec.status == "queued":  # not started yet: say what it waits for
+        return {**base, "live": False, "events": [], "queue": runner.queue_reason(db, rec)}
+    if rec.status in ("approval", "rejected"):  # never started: nothing to show yet
         return {**base, "live": False, "events": []}
     if no in runner.live:
         return {**base, "live": not runner.live[no]["done"], "events": runner.live[no]["events"]}
@@ -1424,8 +1426,8 @@ async def approve(no: int, db: Session = Depends(get_db)):  # async: the runner 
     s.log_act(db, "배포 승인", f"{rec.job} #{no} · {rec.tag} · 요청 {rec.by}")
     j = job.to_dict()
     note = f"승인: {me.name} · 요청: {rec.by}"
-    ahead = runner.waits_for(db, j)  # another run of the job plays or waits: this one goes after it
-    if ahead:
+    ahead = runner.waits_for(db, j)  # another run of the job plays or waits, or every slot is taken
+    if ahead is not None:
         return runner.enqueue(db, rec, ahead, note=note)
     return runner.launch(db, rec, j, runner.run_groups(db, rec, j), note=note)
 

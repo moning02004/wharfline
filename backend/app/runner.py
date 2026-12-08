@@ -584,44 +584,88 @@ async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, ext
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,
               extra_tags: dict[str, str] | None = None, build_id: int | None = None, builds: list[dict[str, Any]] | None = None) -> dict:
-    """Start a run now, or queue it behind the job's run playing now (동시 실행 잠금). Commits."""
+    """Start a run now, or queue it: behind the job's run playing now, or until one of the RUN_CAPACITY slots frees. Commits."""
     ahead = waits_for(db, job)
-    rec = create_run(db, job, groups, requested_tag, trigger, status="queued" if ahead else "run", requested_by=requested_by,
+    rec = create_run(db, job, groups, requested_tag, trigger, status="queued" if ahead is not None else "run", requested_by=requested_by,
                      extra_tags=extra_tags, build_id=build_id, builds=builds)
-    if ahead:
+    if ahead is not None:
         return enqueue(db, rec, ahead, requested_tag)
     return launch(db, rec, job, groups, requested_tag)
 
 
-# ---------- queued runs: one after another per job ----------
+# ---------- queued runs: one at a time per job, at most RUN_CAPACITY at once ----------
 
 QUEUE_TICK = float(os.environ.get("WHARFLINE_QUEUE_TICK", "1"))
 
 
-def waits_for(db: Session, job: dict, no: int | None = None) -> int | None:
-    """The run a new run of this job (or queued run `no`) goes after: the last one queued ahead of it, else the one playing.
+def run_capacity() -> int:
+    """How many runs may play at once, across all jobs (like a Gitea runner's capacity). WHARFLINE_RUN_CAPACITY, default 10."""
+    try:
+        return max(1, int(os.environ.get("WHARFLINE_RUN_CAPACITY", "10")))
+    except ValueError:
+        return 10
 
-    Only with 동시 실행 잠금 on; with it off runs of a job may overlap (servers still take one deploy at a time).
-    """
-    if not job.get("lock"):
-        return None
-    q = select(m.Run.no).where(m.Run.job_id == job["id"], m.Run.status == "queued")
+
+def playing() -> int:
+    return sum(1 for r in live.values() if not r["done"])
+
+
+def _job_ahead(db: Session, job_id: str, no: int | None) -> int | None:
+    """The run of this job that a new run (or queued run `no`) goes after: the last one queued ahead of it, else the one playing."""
+    q = select(m.Run.no).where(m.Run.job_id == job_id, m.Run.status == "queued")
     if no is not None:
         q = q.where(m.Run.no < no)
-    return db.scalar(q.order_by(m.Run.no.desc()).limit(1)) or active_run(job["id"])  # the last one in line
+    return db.scalar(q.order_by(m.Run.no.desc()).limit(1)) or active_run(job_id)
+
+
+def _first_in_line(db: Session, no: int | None) -> int:
+    """Queued runs ahead of `no` (all of them for a new run) that would start as soon as a slot frees: the first of their job,
+    and their job has nothing playing. Runs held back by their own job don't take a slot from the ones behind them."""
+    q = select(m.Run.no, m.Run.job_id).where(m.Run.status == "queued")
+    if no is not None:
+        q = q.where(m.Run.no < no)
+    seen: set[str] = set()
+    ready = 0
+    for _, job_id in db.execute(q.order_by(m.Run.no)):
+        if job_id not in seen and active_run(job_id) is None:
+            ready += 1
+        seen.add(job_id)
+    return ready
+
+
+def waits_for(db: Session, job: dict, no: int | None = None) -> int | None:
+    """What a new run of this job (or queued run `no`) waits for; None: it may start now.
+
+    A run number: the job's run ahead of it (a job deploys one run at a time). 0: every slot is taken
+    (RUN_CAPACITY runs play, or runs queued earlier get the free ones first).
+    """
+    ahead = _job_ahead(db, job["id"], no)
+    if ahead is not None:
+        return ahead
+    if playing() + _first_in_line(db, no) >= run_capacity():
+        return 0
+    return None
+
+
+def queue_reason(db: Session, rec: m.Run) -> dict[str, Any]:
+    """Why a queued run still waits, for the run's page: {"after": run no or None, "capacity": n, "playing": n}."""
+    ahead = _job_ahead(db, rec.job_id, rec.no) if rec.job_id else None
+    return {"after": ahead, "capacity": run_capacity(), "playing": playing()}
 
 
 def enqueue(db: Session, rec: m.Run, ahead: int, requested_tag: str | None = None, note: str | None = None) -> dict:
-    """Leave the run queued and start it when the runs ahead of it end. Commits."""
+    """Leave the run queued and start it when the runs ahead of it end, or a slot frees (ahead == 0). Commits."""
     rec.status, rec.time = "queued", "방금"
-    s.log_act(db, "배포 대기", f"{rec.job} #{rec.no} · {rec.tag} · #{ahead} 다음", "warn")
+    why = f"#{ahead} 다음" if ahead else f"동시 실행 {run_capacity()}개가 모두 도는 중"
+    s.log_act(db, "배포 대기", f"{rec.job} #{rec.no} · {rec.tag} · {why}", "warn")
     db.commit()
     asyncio.get_running_loop().create_task(_wait_turn(rec.no, requested_tag, note))
     return {"no": rec.no, "tag": rec.tag, "steps": rec.steps or [], "status": "queued", "after": ahead}
 
 
 async def _wait_turn(no: int, requested_tag: str | None = None, note: str | None = None) -> None:
-    """Start queued run `no` once nothing of its job plays or waits ahead of it; a cancel or a deleted job ends the wait."""
+    """Start queued run `no` once nothing of its job plays or waits ahead of it and a slot is free; a cancel or a deleted
+    job ends the wait."""
     while True:
         await asyncio.sleep(QUEUE_TICK)
         try:

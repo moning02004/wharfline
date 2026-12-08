@@ -55,10 +55,6 @@ PLAYBOOK_STEPS = ["준비", "플레이북 가져오기", "서버 연결", "플�
 # Shipped in the image at store.BUILTIN_URL; a checkout (local dev) uses backend/playbooks/builtin.
 BUILTIN_FALLBACK = Path(__file__).resolve().parent.parent / "playbooks" / "builtin"
 
-# Servers in use by a running deploy: "host:<id>" -> run number. One backend process (runs live in memory).
-BUSY: dict[str, int] = {}
-
-
 def simulated() -> bool:
     return os.environ.get("WHARFLINE_RUN_SIMULATE") == "1" or os.environ.get("WHARFLINE_SSH_SIMULATE") == "1"
 
@@ -650,7 +646,8 @@ def agent_skip(h: m.Host, user: str) -> str:
 
 
 async def connect_agents(plan: Plan, out: Out) -> list[Target]:
-    """Wait (up to AGENT_WAIT) for each server's agent and lock the servers that answer."""
+    """Wait (up to AGENT_WAIT) for each server's agent. Runs of different jobs may deploy to one server at once (each
+    agent task runs on its own); runs of one job never overlap (runner.waits_for)."""
     results = await asyncio.gather(*(HUB.wait_online(t.id, AGENT_WAIT) for t in plan.targets))
     ok: list[Target] = []
     for t, online in zip(plan.targets, results):
@@ -658,10 +655,8 @@ async def connect_agents(plan: Plan, out: Out) -> list[Target]:
             out.line("r", f"unreachable: [{t.name}] 에이전트가 {int(AGENT_WAIT)}초 안에 연결되지 않았어요. "
                           "서버가 켜져 있는지, 서버에서 `docker ps`로 wharfline-agent가 도는지 확인해 주세요.")
             continue
-        ok.append(t)
-    await wait_servers(plan, ok, out)
-    for t in ok:
         out.line("g", f"ok: [{t.name}] 에이전트 연결됨 · 서버 계정 {t.user}")
+        ok.append(t)
     for name, reason in plan.skipped:
         out.line("y", f"skipping: [{name}] {reason}")
     return ok
@@ -690,37 +685,6 @@ class AgentConn:
         r = await HUB.call(self.t.id, {"op": "write", "user": self.t.user, "files": payload}, 300)
         if not r.get("ok"):
             raise ValueError(r.get("error") or "파일을 쓰지 못했어요")
-
-
-BUSY_TICK = 1.0
-
-
-async def wait_servers(plan: Plan, targets: list[Target], out: Out) -> None:
-    """Take the servers for this run, waiting while another run deploys to any of them.
-
-    All of them are taken at once (no await between the check and the take), so two runs that share
-    servers never each hold half and wait on the other forever. A cancel stops the wait.
-    """
-    told: set[int] = set()
-    while True:
-        holders = {BUSY[t.addr]: t.name for t in targets if BUSY.get(t.addr) not in (None, plan.no)}
-        if not holders:
-            break
-        for no, name in holders.items():
-            if no not in told:
-                told.add(no)
-                out.line("y", f"대기: [{name}] 실행 #{no}이(가) 이 서버에 배포하는 중이에요. 끝나면 이어서 배포해요.")
-        await asyncio.sleep(BUSY_TICK)
-    for t in targets:
-        BUSY[t.addr] = plan.no
-    if told:
-        out.line("g", "앞선 배포가 끝나서 이어서 배포해요.")
-
-
-def _release(plan: Plan) -> None:
-    for addr, no in list(BUSY.items()):
-        if no == plan.no:
-            del BUSY[addr]
 
 
 def _stored_digest(ref: str, tag: str) -> str:
@@ -840,7 +804,6 @@ async def execute(plan: Plan) -> None:
     except Exception as e:  # noqa: BLE001 - any runner bug must still end the run
         out.line("r", f"✘ 실행기 오류: {type(e).__name__}: {e}")
     finally:
-        _release(plan)
         shutil.rmtree(tmp, ignore_errors=True)
         if status != "cancel":
             runner._finish(plan.no, status)

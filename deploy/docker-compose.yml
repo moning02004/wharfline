@@ -29,6 +29,8 @@ x-backend-env: &backend-env
   WHARFLINE_AGENT_IMAGE: ${WHARFLINE_AGENT_IMAGE:-ghcr.io/moning02004/wharfline-agent:${WHARFLINE_VERSION:-latest}}
   WHARFLINE_AGENT_URL: ${WHARFLINE_AGENT_URL:-}
   WHARFLINE_URL: ${WHARFLINE_URL:-}
+  # Deploys that may run at once, across all jobs (runs of one job always go one after another).
+  WHARFLINE_RUN_CAPACITY: ${WHARFLINE_RUN_CAPACITY:-10}
 
 services:
   db:

@@ -84,7 +84,7 @@ export function tipFor(id: TipId, mode: Mode, opts: { builtin?: boolean } = {}):
     case "access.editors":
       return { text: "이 작업을 고칠 그룹이나 사람을 골라요. 안 고르면 Owner, Admin, 만든 사람만 고칠 수 있어요." };
     case "access.safety":
-      return { text: "운영 서버라면 운영 보호와 동시 실행 잠금을 켜 두세요. 잘 모르겠으면 기본값 그대로 둬요." };
+      return { text: "운영 서버라면 운영 보호를 켜 두세요. 같은 작업의 배포는 늘 하나씩 차례로 돌아요. 잘 모르겠으면 기본값 그대로 둬요." };
     case "review":
       return mode === "edit"
         ? { text: "바뀐 내용을 확인하고 저장해요. 다음 실행부터 적용돼요." }
