@@ -465,6 +465,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   };
   const [hook, setHook] = useState(job ? job.hook : false);
   const [hookRule, setHookRule] = useState(job?.hookRule ?? "v");
+  // 빌드 완료 대기 시간 (seconds); empty: the server's default
+  const [delay, setDelay] = useState(job?.autoDelay != null ? String(job.autoDelay) : "");
   // The Git repos that build this job's images. A row saved without an address shows its owner/name.
   const [buildRepos, setBuildRepos] = useState<BuildRepoDraft[]>(() =>
     (job?.buildRepos ?? []).map((r) => ({ id: ++stepSeq, url: r.url || r.repo, branch: r.branch ?? "", images: r.images, on: r.on, check: r.check })),
@@ -740,6 +742,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
       }
       case "access": {
         if (fixedSafety) return ""; // the server keeps the saved rows
+        if (delay.trim() && !/^\d{1,3}$/.test(delay.trim())) return "빌드 완료 대기 시간은 0에서 600 사이의 초로 적어 주세요.";
+        if (delay.trim() && +delay > 600) return "빌드 완료 대기 시간은 600초까지 정할 수 있어요.";
         for (const r of usedRepos) {
           const u = r.url.trim();
           if (!u) return "빌드 레포 주소를 넣어 주세요.";
@@ -853,6 +857,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     ...(copying ? { copySecretVarsFrom: source === "git" && copySecrets && secretVars === null ? job.id : null } : {}),
     hook,
     hookRule,
+    autoDelay: delay.trim() ? +delay : null,
     // File + script jobs: where the files come from; { url: "" } takes it off.
     ...(source === "script" ? { repoSource: takeFromRepo ? { url: url.trim(), branch: branch.trim() || "main", path: path.trim(), key: reused ? NO_KEY : key } : { url: "" } } : {}),
     detectChanges: ((source === "script" && takeFromRepo) || (source === "compose" && composeFrom === "git")) && detect,
@@ -1974,6 +1979,29 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     }
                   />
                   {hook && <HookRulePicker value={hookRule} onChange={setHookRule} disabled={fixedSafety} />}
+                  {hook && (
+                    <div className="flex flex-col gap-1 px-3.5 pb-3">
+                      <label htmlFor="job-auto-delay" className="text-[12.5px] font-semibold text-fg">
+                        빌드 완료 대기 시간(초)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="job-auto-delay"
+                          mono
+                          inputMode="numeric"
+                          className="!w-[110px]"
+                          disabled={fixedSafety}
+                          placeholder={String(session?.autoDelayDefault ?? 20)}
+                          value={delay}
+                          onChange={(e) => setDelay(e.target.value.replace(/[^\d]/g, "").slice(0, 3))}
+                        />
+                        <span className="text-[12px] text-muted">비우면 기본값 {session?.autoDelayDefault ?? 20}초</span>
+                      </div>
+                      <span className="text-[12px] text-muted">
+                        새 버전이 올라오거나 빌드가 끝나면 이만큼 기다렸다가 배포해요. 그사이 올라온 이미지는 한 번에 같이 나가요. 한 레포만 보는 작업은 짧게(예: 5~10초) 해도 돼요.
+                      </span>
+                    </div>
+                  )}
                   {hook && scriptLike && trackedRow}
                 </div>
                 <Toggle

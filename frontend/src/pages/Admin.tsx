@@ -713,6 +713,8 @@ export function Security() {
             ))}
           </Card>
         </div>
+        <div className="flex flex-col gap-5 min-w-0">
+        <ServiceNameCard />
         <Card>
           <CardHeader title="워크스페이스 정책">
             <Chip>Owner만 수정</Chip>
@@ -756,8 +758,67 @@ export function Security() {
             </div>
           </div>
         </Card>
+        </div>
       </div>
     </>
+  );
+}
+
+const DEFAULT_SERVICE_NAME = "wharfline";
+
+/** 서비스 이름: the name in the top left, the browser tab and the login screen (e.g. 삼성, SAMSUNG). */
+function ServiceNameCard() {
+  const { session, setSession, toast, can } = useApp();
+  const saved = session?.serviceName || DEFAULT_SERVICE_NAME;
+  const [name, setName] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  const owner = can("admin");
+  const save = async (value: string) => {
+    setBusy(true);
+    try {
+      const r = await api.put<{ serviceName: string }>("/security/brand", { serviceName: value });
+      setName(r.serviceName);
+      if (session) setSession({ ...session, serviceName: r.serviceName });
+      toast("서비스 이름을 바꿨어요. 활동 기록에 남았어요.");
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader title="서비스 이름">
+        <Chip>Owner만 수정</Chip>
+      </CardHeader>
+      <div className="p-5 flex flex-col gap-3">
+        <Field label="서비스 이름" htmlFor="svcName" hint="왼쪽 위, 브라우저 탭, 로그인 화면에 보여요. 비우고 저장하면 wharfline으로 돌아가요.">
+          <Input
+            id="svcName"
+            maxLength={30}
+            placeholder={DEFAULT_SERVICE_NAME}
+            value={name}
+            disabled={!owner}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <div className="flex justify-end gap-2">
+          {saved !== DEFAULT_SERVICE_NAME && (
+            <Button disabled={!owner || busy} onClick={() => save("")}>
+              기본값으로
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            disabled={!owner || busy || name.trim() === saved}
+            title={owner ? undefined : "서비스 이름은 Owner만 바꿀 수 있어요"}
+            onClick={() => save(name)}
+          >
+            저장
+          </Button>
+        </div>
+      </div>
+    </Card>
   );
 }
 

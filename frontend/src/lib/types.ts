@@ -28,6 +28,10 @@ export interface Session {
   sampleData?: boolean;
   sudoUntil: number;
   sudoMinutes: number;
+  /** 관리 → 보안 → 서비스 이름: top left and the browser tab. "wharfline" by default. */
+  serviceName?: string;
+  /** Seconds an auto-deploy waits when the job sets none (WHARFLINE_AUTO_DELAY). */
+  autoDelayDefault?: number;
 }
 
 /** One signed-in browser of mine. Times are epoch ms. */
@@ -152,6 +156,8 @@ export interface Job {
   repoSource?: { url: string; branch: string; path: string } | null;
   /** Repo files that changed wait for someone to look at them before they deploy. */
   detectChanges?: boolean;
+  /** 빌드 완료 대기 시간 in seconds; null: the server's default (Session.autoDelayDefault). */
+  autoDelay?: number | null;
   /** Services of the job's compose / Kubernetes files that run each image, by "<ref>|<variable>" ("" for the main one). */
   imageServices?: Record<string, string[]>;
   inventory: string;

@@ -49,6 +49,15 @@ def get_setting(db: Session, key: str) -> dict[str, Any]:
     return dict(row.value) if row else {}
 
 
+DEFAULT_SERVICE_NAME = "wharfline"
+SERVICE_NAME_MAX = 30
+
+
+def service_name(db: Session) -> str:
+    """The name in the top left and the browser tab (관리 → 보안 → 서비스 이름); "wharfline" until someone changes it."""
+    return get_setting(db, "brand").get("name") or DEFAULT_SERVICE_NAME
+
+
 def set_setting(db: Session, key: str, **changes: Any) -> dict[str, Any]:
     row = db.get(m.Setting, key)
     if not row:

@@ -98,6 +98,10 @@ export const useApp = () => useContext(Ctx);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const serviceName = session?.serviceName;
+  useEffect(() => {
+    if (serviceName) document.title = serviceName; // 관리 → 보안 → 서비스 이름
+  }, [serviceName]);
   const [now, setNow] = useState(Date.now());
   const [viewAs, setViewAsState] = useState<Member | null>(null);
   const [access, setAccess] = useState<{ menus: string[] | null; role: Role | null }>({ menus: [], role: null });

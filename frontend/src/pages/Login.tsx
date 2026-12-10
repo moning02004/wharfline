@@ -30,7 +30,7 @@ export default function Login() {
         ) : step === "tfa_setup" ? (
           <TfaSetupStep onDone={done} onBack={cancel} />
         ) : (
-          <PasswordStep onDone={done} samples={!!session?.sampleData} />
+          <PasswordStep onDone={done} samples={!!session?.sampleData} service={session?.serviceName || "wharfline"} />
         )}
       </div>
     </div>
@@ -46,7 +46,7 @@ function Title({ title, sub }: { title: string; sub?: ReactNode }) {
   );
 }
 
-function PasswordStep({ onDone, samples }: { onDone: (s: Session) => void; samples: boolean }) {
+function PasswordStep({ onDone, samples, service }: { onDone: (s: Session) => void; samples: boolean; service: string }) {
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
@@ -67,7 +67,7 @@ function PasswordStep({ onDone, samples }: { onDone: (s: Session) => void; sampl
       <div className="grid place-items-center size-9 rounded-md bg-primary text-primary-fg">
         <Icon name="arrow" className="size-5" strokeWidth={2.4} />
       </div>
-      <Title title="Wharfline에 로그인" />
+      <Title title={`${service}에 로그인`} />
       <Field label="이메일" htmlFor="lEmail">
         <Input id="lEmail" type="email" autoComplete="username" autoFocus placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
       </Field>

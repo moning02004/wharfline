@@ -295,6 +295,7 @@ class JobIn(BaseModel):
     editors: EditorsIn = Field(default_factory=EditorsIn)
     hook: bool = False
     hookRule: str = "v"  # v | date | any | re:<regex>
+    autoDelay: int | None = None  # seconds an auto-deploy waits for more of the release; None: the server's default
     protected: bool = True
     lock: bool = True
     rollback: bool = True
@@ -321,6 +322,18 @@ BAD_PATH = "플레이북 경로는 레포 안의 .yml 파일이에요. 예: depl
 RUN_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
 
+MAX_AUTO_DELAY = 600
+
+
+def check_auto_delay(seconds: int | None) -> int | None:
+    """빌드 완료 대기 시간: 0..600 seconds, or None for the server's default."""
+    if seconds is None:
+        return None
+    if not 0 <= seconds <= MAX_AUTO_DELAY:
+        raise HTTPException(400, f"빌드 완료 대기 시간은 0초에서 {MAX_AUTO_DELAY}초 사이로 적어 주세요.")
+    return seconds
+
+
 def check_run_user(text: str) -> str | None:
     """The job's server account, or None for the inventory's. root never: agents refuse it."""
     user = (text or "").strip()
@@ -335,7 +348,7 @@ NO_EDIT = "이 작업을 고칠 권한이 없어요."
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "build": "빌드 레포", "links": "링크", "detect": "변경 감지",
+    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "detect": "변경 감지",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -788,7 +801,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         raise HTTPException(403, s.NO_PERM)  # pasting writes new .env values
     if not s.can(me, "run_protected"):
         body.protected, body.hook, body.hookRule = True, False, "v"  # Deployers: protected on, auto-deploy off
-        body.buildRepos = None
+        body.buildRepos, body.autoDelay = None, None
     name = check_name(db, body.name)
     check_target(db, body.inventory, body.targets)
     editors = check_editors(db, body.editors)
@@ -821,7 +834,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         files=files,
         extra_images=extras,
         inventory=body.inventory, targets=body.targets, env=env_name, hook=body.hook, hook_rule=check_hook_rule(body.hookRule), protected=body.protected,
-        lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None,
+        lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None, auto_delay=check_auto_delay(body.autoDelay),
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
         detect_changes=bool(body.detectChanges) and repo is not None and script is not None,
     )
@@ -849,6 +862,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         raise HTTPException(403, s.NO_PERM)  # pasting writes .env values
     if not s.can(me, "run_protected"):
         body.protected, body.hook, body.hookRule = job.protected, job.hook, job.hook_rule  # Deployers can't change 운영 보호 or 자동 배포
+        body.autoDelay = job.auto_delay
         body.buildRepos = None  # nor where auto-deploys come from
     name = check_name(db, body.name, self_id=job.id)
     check_target(db, body.inventory, body.targets)
@@ -897,7 +911,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     new = {
         "name": name, "playbook": (repo.name if repo else None, path, script, service_path, body.compose is not None), "files": files, "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar")} for x in extra_images], "target": (body.inventory, list(body.targets)),
         "image": (ref, tag), "env": env_name, "editors": editors,
-        "hook": (body.hook, check_hook_rule(body.hookRule)), "protected": body.protected, "lock": body.lock, "rollback": body.rollback,
+        "hook": (body.hook, check_hook_rule(body.hookRule)), "delay": check_auto_delay(body.autoDelay),
+        "protected": body.protected, "lock": body.lock, "rollback": body.rollback,
         "vars": (play_vars or [], secret_vars),  # secret values are compared, never logged
         "runUser": check_run_user(body.runUser),
         "detect": bool(detect) and repo is not None and script is not None,
@@ -908,7 +923,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "name": job.name, "playbook": (job.repo, job.book, job.script, job.service_path, job.compose), "files": job.files,
         "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar")} for x in job.extra_images or []], "target": (job.inventory, list(job.targets or [])),
         "image": (job.image, job.default_tag), "env": job.env, "editors": job.to_dict()["editors"],
-        "hook": (job.hook, job.hook_rule), "protected": job.protected, "lock": job.lock, "rollback": job.rollback,
+        "hook": (job.hook, job.hook_rule), "delay": job.auto_delay,
+        "protected": job.protected, "lock": job.lock, "rollback": job.rollback,
         "vars": ([list(x) for x in job.play_vars or []], current_secret),
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
@@ -927,6 +943,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.env, job.editors = env_name, editors
     job.hook, job.protected, job.lock, job.rollback = body.hook, body.protected, body.lock, body.rollback
     job.hook_rule = check_hook_rule(body.hookRule)
+    job.auto_delay = new["delay"]
     if secret_vars != current_secret:
         save_secret_vars(db, job.id, secret_vars)
     job.play_vars = play_vars

@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .. import authn
+from .. import authn, runner
 from .. import models as m
 from .. import store as s
 from ..db import get_db
@@ -145,6 +145,9 @@ def _me(db: Session) -> dict:
         "sampleData": os.getenv("WHARFLINE_SAMPLE_DATA", "1") != "0",
         "sudoUntil": row.sudo_until * 1000 if me and s.sudo_active(db) else 0,
         "sudoMinutes": s.sudo_minutes(db),
+        # Shown before login too (the login screen and the tab title).
+        "serviceName": s.service_name(db),
+        "autoDelayDefault": runner.AUTO_DELAY,  # a job's 빌드 완료 대기 시간 when it sets none
     }
 
 

@@ -494,7 +494,7 @@ pending: dict[str, dict[str, Any]] = {}
 
 def queue_auto(job_id: str, main_tag: str | None, extra_tags: dict[str, str], build_id: int | None = None,
                trigger: str = "새 이미지 push", targets: list[tuple[str, str]] | None = None) -> None:
-    """Add a pushed tag to the job's next auto-deploy, which starts after AUTO_DELAY and after any run playing now.
+    """Add a pushed tag to the job's next auto-deploy, which starts after its delay (auto_delay_of) and after any run playing now.
 
     `build_id`: the CI build this deploy comes from, `targets`: what it changes (buildrepos.image_targets). The run
     keeps every build that went into it, so /api/hooks/status can follow each commit.
@@ -525,8 +525,15 @@ def run_builds(brought: list[tuple[str, str, int | None]]) -> list[dict[str, Any
     return list(out.values())
 
 
+def auto_delay_of(job_id: str) -> float:
+    """The job's 빌드 완료 대기 시간, else the server's default."""
+    with SessionLocal() as db:
+        job = db.get(m.Job, job_id)
+        return float(job.auto_delay) if job and job.auto_delay is not None else AUTO_DELAY
+
+
 async def _auto_after(job_id: str) -> None:
-    await asyncio.sleep(AUTO_DELAY)
+    await asyncio.sleep(await asyncio.to_thread(auto_delay_of, job_id))
     while active_run(job_id) is not None:  # a push during a run deploys after it, on top of what it deployed
         await asyncio.sleep(1 if AUTO_DELAY else 0.05)
     p = pending.pop(job_id, None)

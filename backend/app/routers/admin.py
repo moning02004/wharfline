@@ -354,6 +354,25 @@ def save_policy(body: PolicyIn, db: Session = Depends(get_db)):
     return policy
 
 
+class BrandIn(BaseModel):
+    serviceName: str
+
+
+@router.put("/security/brand", dependencies=[Depends(require("admin"))])
+def save_brand(body: BrandIn, db: Session = Depends(get_db)):
+    """서비스 이름: the name in the top left and the browser tab. Empty puts back the default."""
+    name = " ".join(body.serviceName.split())  # no line breaks or runs of spaces
+    if len(name) > s.SERVICE_NAME_MAX or any(not ch.isprintable() for ch in name):
+        raise HTTPException(400, f"서비스 이름은 {s.SERVICE_NAME_MAX}자 이하로 적어 주세요.")
+    before = s.service_name(db)
+    s.set_setting(db, "brand", name=name or None)
+    after = s.service_name(db)
+    if after != before:
+        s.log_act(db, "서비스 이름 변경", f"{before} → {after}")
+    db.commit()
+    return {"serviceName": after}
+
+
 class ResetPasswordIn(BaseModel):
     clearTfa: bool = False
 

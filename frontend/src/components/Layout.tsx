@@ -108,7 +108,9 @@ export function Layout({ children }: { children: ReactNode }) {
             <span className="grid place-items-center size-[26px] rounded-[7px] bg-primary text-primary-fg">
               <Icon name="arrow" className="size-3.5" strokeWidth={2.6} />
             </span>
-            <span className="max-sm:hidden">wharfline</span>
+            <span className="max-sm:hidden max-w-[220px] truncate" title={session?.serviceName || "wharfline"}>
+              {session?.serviceName || "wharfline"}
+            </span>
           </NavLink>
           <nav aria-label="주 메뉴" className="flex self-stretch overflow-x-auto scroll-soft min-w-0">
             {sections.map((s) => {

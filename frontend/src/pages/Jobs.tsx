@@ -540,7 +540,7 @@ export function JobDetail() {
   const { id = "" } = useParams();
   const data = useJobs();
   const nav = useNavigate();
-  const { openModal, can } = useApp();
+  const { openModal, can, session } = useApp();
   const { openLog } = useRun();
   const { menuItems, runButton, edit } = useJobActions(() => nav("/jobs"));
   const job = data?.find((j) => j.id === id);
@@ -656,7 +656,10 @@ export function JobDetail() {
                   !j.hook ? (
                     <span className="text-muted">수동 실행만</span>
                   ) : (
-                    <span className={needsCheck(j) ? "text-warn" : undefined}>{autoDeployText(j)}</span>
+                    <span className={needsCheck(j) ? "text-warn" : undefined}>
+                      {autoDeployText(j)} · {j.autoDelay ?? session?.autoDelayDefault ?? 20}초 기다린 뒤
+                      {j.autoDelay == null && <span className="text-muted"> (기본값)</span>}
+                    </span>
                   ),
                   "!whitespace-normal",
                 ],
