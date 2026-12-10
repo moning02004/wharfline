@@ -4,7 +4,7 @@ import { useApi, useApp } from "../lib/app";
 import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, shortImage, useRun } from "../modals/RunModals";
-import { BuildBadge, buildNo, buildState, elapsed } from "../components/BuildBadge";
+import { BuildBadge, DEPLOY_STAGE, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { Icon, type IconName } from "../components/Icon";
 import { ModalBody, ModalHead } from "../components/Modal";
 import { EnvLink } from "../modals/EnvModals";
@@ -12,6 +12,8 @@ import { FileHistoryModal } from "../modals/FileHistoryModal";
 import { api, errMsg } from "../lib/api";
 import { since, stamp } from "../lib/time";
 import { ConfirmDelete } from "./Resources";
+import { copyText } from "../modals/ResourceModals";
+import { claudeSetupPrompt } from "../lib/claudeSetup";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
 
 /** The job list, refreshed every few seconds while a CI build or a deploy is in progress. */
@@ -19,7 +21,7 @@ function useJobs() {
   const [poll, setPoll] = useState(0);
   const res = useApi<Job[]>("/jobs", poll);
   useEffect(() => {
-    setPoll(res.data?.some((j) => jobBuilds(j).some((b) => b.active) || j.last.status === "run" || j.last.status === "approval") ? 3000 : 0);
+    setPoll(res.data?.some((j) => jobBuilds(j).some((b) => b.active || b.deployStage) || j.last.status === "run" || j.last.status === "approval") ? 3000 : 0);
   }, [res.data]);
   return res.data;
 }
@@ -111,7 +113,8 @@ function BuildLine({ job }: { job: Job }) {
   if (!builds.length) return null;
   const running = builds.filter((b) => b.active);
   const failed = builds.filter((b) => b.status === "failure");
-  const done = builds.filter((b) => b.status === "success");
+  const deploying = builds.filter((b) => b.status === "success" && b.deployStage);
+  const done = builds.filter((b) => b.status === "success" && !b.deployStage);
   let tone: "accent" | "ok" | "bad", text: string, title: string | undefined;
   if (running.length) {
     const count = running.reduce((n, b) => n + Math.max(1, b.activeCount ?? 1), 0);
@@ -123,6 +126,12 @@ function BuildLine({ job }: { job: Job }) {
     tone = "bad";
     text = failed.length > 1 ? `빌드 실패 ${failed.length}개` : `빌드 실패 ${buildNo(failed[0])}`;
     title = failed.map((x) => `${x.repo} ${buildNo(x)}`).join("\n");
+  } else if (deploying.length) {
+    // 배포 중 beats 승인 대기 beats 배포 대기: the furthest along says where the new version is.
+    const b = ["deploying", "approval", "waiting"].map((st) => deploying.find((x) => x.deployStage === st)).find(Boolean)!;
+    tone = "accent";
+    text = `${DEPLOY_STAGE[b.deployStage!]} ${buildNo(b)}${b.tag ? ` → ${b.tag}` : ""}`;
+    title = deploying.map((x) => `${x.repo} ${buildNo(x)} · ${DEPLOY_STAGE[x.deployStage!]}`).join("\n");
   } else if (done.length) {
     tone = "ok";
     text = done.length > 1 ? "빌드 성공 · 새 버전 있음" : `빌드 성공 ${buildNo(done[0])}${done[0].tag ? ` → ${done[0].tag}` : ""}`;
@@ -679,6 +688,7 @@ export function JobDetail() {
       </div>
 
       <ImageBuilds job={j} />
+      {(j.buildRepos?.length ?? 0) > 0 && <ClaudeSetupCard />}
 
       <Card>
         <CardHeader title="실행 기록" sub={mine.length ? `최근 ${Math.min(mine.length, 20)}건` : undefined}>
@@ -830,6 +840,36 @@ function ImageBuilds({ job }: { job: Job }) {
           </table>
           {!builds.length && <Empty>{cur.linked ? "아직 받은 빌드가 없어요." : "다음에 이미지를 푸시할 때 저절로 연결돼요. 푸시했는데도 비어 있으면 작업 편집 → 설정에서 레포를 한 번 골라 주세요."}</Empty>}
         </TableWrap>
+      </div>
+    </Card>
+  );
+}
+
+/** For the people who push this job's repos from a local Claude app: one paste and Claude follows each push to the deploy. */
+function ClaudeSetupCard() {
+  const { toast } = useApp();
+  const [open, setOpen] = useState(false);
+  const prompt = claudeSetupPrompt(`${window.location.origin}/api/hooks/status`);
+  return (
+    <Card>
+      <CardHeader title="Claude에게 배포 결과 알려 주기" sub="Claude가 배포 결과를 알 수 있도록 CLAUDE.md에 아래 내용을 추가하세요">
+        <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>
+          {open ? "접기" : "내용 보기"}
+        </Button>
+        <Button size="sm" icon="copy" onClick={() => copyText(prompt, toast)}>
+          복사
+        </Button>
+      </CardHeader>
+      <div className="px-5 py-4 flex flex-col gap-3">
+        <p className="m-0 text-[12.5px] text-muted">
+          복사해서 이 작업의 레포를 연 Claude에 한 번 붙여 넣으면, Claude가 <span className="font-mono">CLAUDE.md</span>와 확인용 스크립트(
+          <span className="font-mono">scripts/wharfline-status.sh</span>)를 만들어요. 그 뒤로는 push할 때마다 빌드중 → 배포 진행중 → 배포 완료와 링크를 차례로 알려 줘요.
+        </p>
+        {open && (
+          <pre className="m-0 max-h-[360px] overflow-auto scroll-soft rounded-md border border-line bg-surface-2 px-3 py-2.5 text-[11.5px] leading-[1.55] font-mono whitespace-pre-wrap break-all">
+            {prompt}
+          </pre>
+        )}
       </div>
     </Card>
   );

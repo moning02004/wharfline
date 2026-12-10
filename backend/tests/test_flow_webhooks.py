@@ -36,6 +36,11 @@ def _build(client, job_id: str):
     return next(j for j in client.get("/api/jobs").json() if j["id"] == job_id)["build"]
 
 
+def _last_build(client, job_id: str):
+    """The newest build in the job page's history, which keeps builds the job already deployed (the job list drops them)."""
+    return client.get(f"/api/jobs/{job_id}/images").json()[0]["builds"][0]
+
+
 def run_payload(run_id: int, status: str, conclusion: str | None = None) -> dict:
     run = {"id": run_id, "run_number": 7, "name": "image", "display_title": "release", "head_branch": "main", "head_sha": "abc1234def",
            "status": status, "html_url": f"https://git.example/{REPO}/actions/runs/7"}
@@ -63,7 +68,7 @@ def test_gitea_build_progress_then_success_and_auto_deploy(client, login, secret
 
     r = send_hook(client, secret, "workflow_run", run_payload(5001, "completed", "success")).json()
     assert r["queued"] == ["hook · demo"]  # auto-deploy queued for the job with 자동 배포 on
-    b = _build(client, hook_job["id"])
+    b = _last_build(client, hook_job["id"])
     assert b["status"] == "success" and not b["active"] and b["tag"] == "v1.0.1"  # 빌드 성공 → v1.0.1
 
     run = wait_run(client, wait_auto_run(client, "hook · demo", before)["no"])
@@ -131,7 +136,7 @@ def test_gitlab_pipeline_success_on_tag(client, login, secret):
     assert _build(client, job["id"])["status"] == "in_progress"
     r = send_hook(client, secret, "Pipeline Hook", pipeline("success"), provider="gitlab").json()
     assert r["tags"] == [f"{image}:v1.2.0"]
-    b = _build(client, job["id"])
+    b = _last_build(client, job["id"])
     assert b["provider"] == "gitlab" and b["status"] == "success" and b["tag"] == "v1.2.0"
 
 

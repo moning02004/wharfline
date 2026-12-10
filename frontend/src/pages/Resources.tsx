@@ -10,6 +10,7 @@ import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
 import { Banner, Button, Card, CardHeader, cx, Chip, Dot, ErrorText, Field, Input, KV, Loading, PageHeader, Seg, Select, TableWrap, Textarea } from "../components/ui";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { PROVIDER_NAME } from "../components/BuildBadge";
+import { claudeSetupPrompt } from "../lib/claudeSetup";
 
 const Mono = ({ children }: { children: React.ReactNode }) => <span className="font-mono">{children}</span>;
 
@@ -130,63 +131,7 @@ export function Webhooks() {
 function StatusCheckCard() {
   const { toast } = useApp();
   const base = `${window.location.origin}/api/hooks/status`;
-  // Kept in one file, so Claude runs the same short command every time (and asks to run it once, not at every step).
-  const script = [
-    "#!/bin/sh",
-    "# push 한 커밋이 배포됐는지 Wharfline 에 물어봐요. 사용법: sh scripts/wharfline-status.sh <커밋 해시> [바로 전 응답의 state]",
-    "# git 에 저장된 로그인을 그대로 쓰고(어느 Git 서버든 같아요), 화면에 출력하지 않아요.",
-    'SHA=${1:?커밋 해시를 넣어 주세요}',
-    'AFTER=${2:-}',
-    'REMOTE=$(git remote get-url origin) || exit 1',
-    'case "$REMOTE" in',
-    '  http://*|https://*) LOGIN_URL=$REMOTE; REPO=$(echo "$REMOTE" | sed -E \'s#^(https?://)([^@/]*@)?#\\1#\');;',
-    '  ssh://*) REPO=$(echo "$REMOTE" | sed -E \'s#^ssh://([^@/]*@)?([^/:]+)(:[0-9]+)?/#https://\\2/#\'); LOGIN_URL=$REPO;;',
-    '  *) REPO=$(echo "$REMOTE" | sed -E \'s#^([^@/]*@)?([^:/]+):/?#https://\\2/#\'); LOGIN_URL=$REPO;;',
-    'esac',
-    'AUTH=$(printf "url=%s\\n\\n" "$LOGIN_URL" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | awk \'/^username=/{u=substr($0,10)} /^password=/{p=substr($0,10)} END{printf "%s:%s", u, p}\' | base64 | tr -d "\\n")',
-    `curl -sS -G -H "Authorization: Basic $AUTH" --data-urlencode "repo=$REPO" --data-urlencode "sha=$SHA" --data-urlencode "after=$AFTER" -d wait=50 "${base}"`,
-  ].join("\n");
-  const claudeMd = [
-    "## 푸시한 뒤 배포 확인",
-    "",
-    "main 에 push 하면 자동으로 빌드되고 배포돼. push 한 뒤에는 묻지 말고 끝날 때까지 확인해 줘.",
-    "사용자는 개발자가 아니니까 명령어, JSON, 커밋 해시 같은 말은 하지 말고 아래대로만 알려 줘.",
-    "",
-    "1. `git rev-parse HEAD` 로 push 한 커밋의 해시를 알아내.",
-    "2. `sh scripts/wharfline-status.sh <해시>` 를 실행해. 다음부터는 `sh scripts/wharfline-status.sh <해시> <바로 전 응답의 state>` 로 실행해. 한 번에 최대 50초 걸려. 반복문으로 묶지 말고 한 번씩 실행해.",
-    "3. 응답의 message 가 바로 전과 다르면 고치지 말고 그대로 보여 줘. state 가 no_build 면 보여 주지 마.",
-    "4. done 이 true 가 될 때까지 2번과 3번을 반복해. state 가 waiting_approval 이면 message 를 보여 주고 멈춰.",
-    "",
-    "보통 이렇게 보여:",
-    "- 빌드중이에요.",
-    "- 빌드가 완료되어 배포가 진행중이에요.",
-    "- 배포가 완료되었어요. 링크를 확인해보세요. (링크)",
-    "",
-    "이럴 때는:",
-    "- no_build 가 5분 넘게 이어지면: \"빌드 소식이 오지 않아요. 관리자에게 알려 주세요.\" 라고 하고 멈춰.",
-    "- 같은 state 가 30분 넘게 이어지면: \"평소보다 오래 걸려요. 관리자에게 알려 주세요.\" 라고 하고 멈춰.",
-    "- 응답에 state 가 없으면 오류야. \"배포 상태를 확인하지 못했어요. 관리자에게 알려 주세요.\" 라고 하고 detail 을 보여 주고 멈춰. push 는 이미 됐으니 다시 하지 마.",
-    "- build_failed 나 deploy_failed 면 message 를 보여 주고 멈춰. 시키지 않으면 고치거나 다시 push 하지 마.",
-    "- superseded 는 실패가 아니야. \"더 새로운 수정이 대신 배포되고 있어요.\" 라고 하고, supersededBy 의 sha 가 있으면 그 해시로 2번부터 다시 해(state 없이). 없으면 멈춰.",
-    "- partly_deployed 면 \"일부만 배포됐어요. 관리자에게 알려 주세요.\" 라고 하고 멈춰.",
-  ].join("\n");
-  const prompt = [
-    "이 프로젝트에서 push 한 뒤 배포를 확인할 수 있게 설정해 줘.",
-    "",
-    "1. `scripts/wharfline-status.sh` 파일을 아래 내용 그대로 만들어 줘.",
-    "",
-    "````sh",
-    script,
-    "````",
-    "",
-    "2. `CLAUDE.md` 에 아래 내용을 그대로 추가해 줘. 파일이 없으면 만들고, 있던 내용은 지우지 마. 예전 Wharfline 배포 확인 안내가 있으면 이걸로 바꿔 줘.",
-    "",
-    "````md",
-    claudeMd,
-    "````",
-    "",
-    "3. 두 파일이 .gitignore 에 걸리지 않는지 확인하고, 바뀐 내용을 나에게 보여 줘. 내가 좋다고 하면 두 파일만 커밋해서 push 해 줘.",
-  ].join("\n");
+  const prompt = claudeSetupPrompt(base);
   return (
     <Card>
       <CardHeader title="배포 확인 주소" sub="push 한 커밋이 빌드되고 배포됐는지 알려 줘요" />

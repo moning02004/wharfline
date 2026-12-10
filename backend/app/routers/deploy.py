@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from .. import buildrepos
 from .. import bundles
+from .. import deploystatus
 from .. import events
 from .. import executor
 from .. import githooks
@@ -48,7 +49,7 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
         "imageTags": img["tags"],
         "latestTag": img["tags"][0]["name"] if img["tags"] else None,
         "prevTag": s.prev_tag(db, j, img),
-        "build": githooks.worth_showing(githooks.job_build(db, job, scope)),
+        "build": deploystatus.with_deploy_stage(db, job, githooks.worth_showing(githooks.job_build(db, job, scope)), job.tag_now),
         "extraImages": [extra_view(db, job, x, scope) for x in job.extra_images or []],
         # The services of the job's files that run each image, by "<ref>|<variable>", to name the versions with.
         "imageServices": bundles.image_services(job.files or []),
@@ -66,7 +67,7 @@ def extra_view(db: Session, job: m.Job, x: dict, scope: set[str] | None = None) 
     img = db.get(m.Image, x["ref"])
     tags = [t.name for t in img.tags] if img else []
     return {**x, "tags": tags, "latestTag": tags[0] if tags else None,
-            "build": githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope))}
+            "build": deploystatus.with_deploy_stage(db, job, githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope)), x.get("tagNow"))}
 
 
 def member_names(db: Session) -> dict[str, str]:

@@ -10,9 +10,13 @@ export const PROVIDER_NAME: Record<GitProvider, string> = { gitea: "Gitea", gith
 
 export const buildNo = (b: Build) => `#${b.runNumber ?? b.runId}`;
 
+/** A successful build on its way to the job: 배포 대기 → 배포 중, then it leaves (the job's status takes over). */
+export const DEPLOY_STAGE = { waiting: "배포 대기", approval: "승인 대기", deploying: "배포 중" } as const;
+
 export function buildState(b: Build): { tone: "accent" | "ok" | "bad" | "neutral"; label: string } {
   if (b.status === "queued") return { tone: "accent", label: "빌드 대기" };
   if (b.status === "in_progress") return { tone: "accent", label: "빌드 중" };
+  if (b.status === "success" && b.deployStage) return { tone: "accent", label: DEPLOY_STAGE[b.deployStage] };
   if (b.status === "success") return { tone: "ok", label: "빌드 성공" };
   if (b.status === "failure") return { tone: "bad", label: "빌드 실패" };
   return { tone: "neutral", label: b.status === "cancelled" ? "빌드 취소" : "빌드 건너뜀" };

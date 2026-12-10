@@ -220,6 +220,8 @@ export interface Build {
   startedAt: number;
   updatedAt: number;
   activeCount?: number; // how many builds of the repo run now (the one shown is the newest started)
+  /** Next to a job: where the deploy of this successful build is. A build the job already deployed isn't shown at all. */
+  deployStage?: "waiting" | "approval" | "deploying" | null;
 }
 
 export interface JobLink {
