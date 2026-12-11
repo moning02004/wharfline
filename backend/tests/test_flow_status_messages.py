@@ -51,8 +51,11 @@ def test_messages_from_push_to_deployed(client, login, secret, pusher, monkeypat
     monkeypatch.setattr(runner, "AUTO_DELAY", 1.0)
     _job(client, login, "steps", links=[{"name": "서비스", "url": "https://steps.domain.com"}])
     url, sha = "https://github.com/acme/gh-steps", "c0ffee1234"
-    _hook(client, secret, "steps", 9701, "in_progress")
+    _hook(client, secret, "steps", 9701, "queued")  # no runner free yet
     st = _ask(client, url, sha=sha).json()
+    assert (st["state"], st["message"]) == ("build_queued", "빌드 순서를 기다리고 있어요.") and not st["done"]
+    _hook(client, secret, "steps", 9701, "in_progress")
+    st = _ask(client, url, sha=sha, wait=5, after="build_queued").json()
     assert (st["state"], st["message"]) == ("building", "빌드중이에요.")
 
     pkg = _pkg("gh-steps", "v2", "acme/gh-steps")

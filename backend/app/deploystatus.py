@@ -4,6 +4,7 @@ Someone who pushed (often from a local Claude app, not a developer) asks with th
 and gets one `state` plus the links of the deployed service:
 
   no_build          no build of it reported yet (the Git host may not have called yet)
+  build_queued      the CI build waits for a runner (queued on the Git host)
   building          the CI build runs
   build_failed      the build failed or was cancelled                             (done)
   waiting_deploy    built; an auto-deploy is queued (it starts ~20 s later, or after the run playing now)
@@ -118,6 +119,8 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
     out["build"] = {"id": b.id, "number": b.run_number or b.run_id, "status": b.status, "step": b.step, "branch": b.branch,
                     "sha": b.sha, "tag": b.tag, "url": b.url, "startedAt": b.started_at, "updatedAt": b.updated_at}
     label = f"빌드 #{b.run_number or b.run_id}"
+    if b.status == "queued":
+        return done("build_queued", "빌드 순서를 기다리고 있어요.", False)  # no runner free yet
     if b.active:
         return done("building", "빌드중이에요.", False)  # the step is in build.step
     if b.status != "success":

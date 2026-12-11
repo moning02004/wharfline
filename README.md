@@ -154,7 +154,7 @@ Authorization: Basic <git에 저장된 로그인>
 - 받은 로그인은 저장하거나 기록하지 않아요.
 - `message`는 사람에게 그대로 보여 주는 문구예요: "빌드중이에요." → "빌드가 완료되어 배포가 진행중이에요."(`waiting_deploy`, `deploying`) → "배포가 완료되었어요. 링크를 확인해보세요. https://…"(링크가 없으면 첫 문장만).
 - `sha`(앞 4자 이상)가 없으면 `branch`의 최근 빌드, 그것도 없으면 저장소의 최근 빌드를 봐요. `wait`(최대 55초)를 주면 상태가 바뀔 때까지 기다렸다 답해요. `after`에 마지막으로 받은 `state`를 주면(처음에는 빈 값) 그와 다른 상태는 바로 답해서, 호출 사이에 바뀐 상태를 놓치지 않아요.
-- `state`: `no_build` → `building` → `waiting_deploy` / `waiting_approval` → `deploying` → `deployed`. 실패는 `build_failed`, `deploy_failed`, 자동 배포할 작업이 없으면 `no_deploy`. `done`이 true 면 더 바뀌지 않아요. `ok`는 배포까지 성공했는지예요.
+- `state`: `no_build` → `build_queued`(러너 대기) → `building` → `waiting_deploy` / `waiting_approval` → `deploying` → `deployed`. 실패는 `build_failed`, `deploy_failed`, 자동 배포할 작업이 없으면 `no_deploy`. `done`이 true 면 더 바뀌지 않아요. `ok`는 배포까지 성공했는지예요.
 - `links`에는 작업 편집 → **링크**에 넣은 주소(배포한 작업의 것)가 와요. `deploys`에는 그 빌드가 들어간 실행(작업, 번호, 상태, 태그)이 오고, `images`에 이미지별 결과가 있어요.
 - 가까운 빌드는 한 번에 배포해요(약 20초, 앞선 배포가 돌고 있으면 끝날 때까지). 서로 다른 이미지를 바꾸는 빌드는 모두 그 배포의 결과를 받아요. 같은 버전을 바꾸는 빌드는 마지막에 들어온 것만 배포되고, 앞선 빌드는 `superseded`(`done: true`, `ok: false`)가 돼요. **배포 실패가 아니에요.** 이미지나 작업의 일부만 대체됐으면 `partly_deployed`예요.
 - `supersededBy`에는 대신 배포에 들어간 빌드(`number`, `sha`, `branch`, `url`)와 그 실행(`job`, `no`, `status`)이 와요. 다른 저장소의 빌드이거나 어느 빌드인지 모르면 빌드 정보는 `null`이에요. 여러 개면 첫 번째이고, 전체는 `deploys[].images[].supersededBy`에 있어요.

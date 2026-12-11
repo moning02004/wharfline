@@ -154,7 +154,7 @@ function StatusCheckCard() {
               바뀐 상태를 놓치지 않아요(처음에는 빈 값).
             </li>
             <li>
-              <Mono>state</Mono>: 빌드 소식 없음 <Mono>no_build</Mono> → 빌드 중 <Mono>building</Mono> → 배포 대기 <Mono>waiting_deploy</Mono> ·
+              <Mono>state</Mono>: 빌드 소식 없음 <Mono>no_build</Mono> → 러너 대기 <Mono>build_queued</Mono> → 빌드 중 <Mono>building</Mono> → 배포 대기 <Mono>waiting_deploy</Mono> ·
               승인 대기 <Mono>waiting_approval</Mono> → 배포 중 <Mono>deploying</Mono> → 끝 <Mono>deployed</Mono>. 실패면{" "}
               <Mono>build_failed</Mono>·<Mono>deploy_failed</Mono>, 자동 배포할 작업이 없으면 <Mono>no_deploy</Mono>.
               다른 빌드로 대체됐으면 <Mono>superseded</Mono>(실패가 아니에요), 일부 이미지만 대체됐으면 <Mono>partly_deployed</Mono>이고
