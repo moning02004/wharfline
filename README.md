@@ -186,7 +186,7 @@ Authorization: Basic <git에 저장된 로그인>
 
 배포 작업을 실행하면 서버마다 에이전트에 작업을 보내고, 로그 창에 실제 출력이 그대로 흘러요. 에이전트가 연결돼 있지 않으면 20초(`WHARFLINE_AGENT_WAIT`) 기다린 뒤 그 서버는 연결 실패로 처리해요.
 
-- **스크립트·Compose 작업**: 작업 파일과 `.env`(0600)를 서비스 경로에 실행 계정으로 쓰고, 레지스트리에 `docker login --password-stdin`을 한 뒤, 단계를 순서대로 `bash -s`(없으면 `sh`)로 실행해요. 각 단계는 `set -e`로 돌아서 명령 하나라도 실패하면 그 서버는 멈추고 나머지 단계는 건너뛰어요.
+- **스크립트·Compose 작업**: 작업 파일과 `.env`(0600)를 서비스 경로에 실행 계정으로 쓰고, 레지스트리에 `docker login --password-stdin`을 한 뒤(로그인은 실행마다 따로 쓰는 `DOCKER_CONFIG` 폴더에 두고 끝나면 지워서, 같은 서버의 다른 배포에 영향을 주지 않아요), 단계를 순서대로 `bash -s`(없으면 `sh`)로 실행해요. 각 단계는 `set -e`로 돌아서 명령 하나라도 실패하면 그 서버는 멈추고 나머지 단계는 건너뛰어요.
 - **플레이북 작업**: 레포를 Wharfline에서 받아(`git clone --depth 1`) 변수와 함께 묶어 서버마다 보내요. 에이전트가 자기 서버에 `ansible-playbook`을 실행해요(서버 안에서만 쓰는 키로 `127.0.0.1`에 접속, 실행 계정으로). 그래서 플레이북은 고치지 않아도 그대로 돌아요.
   - 넘기는 변수: `app_name`, 이미지가 있으면 `image`·`image_tag`·`image_ref`(다이제스트 고정)·`image_digest`, 환경 변수가 있으면 `env_file`(서버 경로)·`env_src`(에이전트 쪽 임시 .env, `copy`의 `src`로 써요), 비공개 레지스트리면 `registry_host`·`registry_user`·`registry_password`, 추가 이미지마다 `<var>_image`·`<var>_tag`·`<var>_image_ref`.
   - **가져온 파일**: 플레이북이 `fetch` 등으로 컨트롤러에 가져온 파일은 Wharfline 키로 봉인해 돌려보내고, 실행 기록의 '가져온 파일'에서 받을 수 있어요(Owner/Admin, 비밀번호 재확인).

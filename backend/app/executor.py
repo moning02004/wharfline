@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shlex
+import secrets
 import shutil
 import signal
 import tempfile
@@ -536,6 +537,39 @@ def safe_remote_path(base: str, rel: str) -> str:
 def script_text(variables: dict[str, str], run: str) -> str:
     exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in variables.items())
     return f"set -e\n{exports}{run}\n"
+
+
+# Each run logs in to its registries in a docker config folder of its own. With the account's shared
+# ~/.docker/config.json, a run that ends logs out the other runs on that server, and their pulls fail (unauthorized).
+
+def docker_dir(no: int) -> str:
+    """The run's docker config folder, as a shell word. Under ~/.docker, which the account can write."""
+    return f'"$HOME/.docker/wharfline-run-{no}-{secrets.token_hex(4)}"'
+
+
+def docker_dir_setup(d: str) -> str:
+    """Make the folder: the account's own logins and settings are copied, the rest (cli-plugins such as docker
+    rollout, contexts, buildx) is linked. Folders that cancelled runs left behind go after a day."""
+    return f"""set -e
+umask 077
+b="$HOME/.docker"
+mkdir -p "$b"
+find "$b" -maxdepth 1 -type d -name 'wharfline-run-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
+mkdir {d}
+for f in "$b"/* "$b"/.[!.]*; do
+  case "${{f##*/}}" in config.json|wharfline-run-*) continue;; esac
+  if [ -e "$f" ]; then ln -s "$f" {d}/; fi
+done
+if [ -f "$b/config.json" ]; then cp "$b/config.json" {d}/config.json 2>/dev/null || true; fi
+"""
+
+
+def docker_dir_cleanup(d: str, hosts: list[str]) -> str:
+    """Delete the folder and the logins in it. A server with a credential store keeps logins outside the folder, so
+    there they are logged out."""
+    logout = "; ".join(f"docker logout {shlex.quote(h)}" for h in hosts) or "true"
+    return (f"if grep -qE '\"(credsStore|credHelpers)\"' {d}/config.json 2>/dev/null; then export DOCKER_CONFIG={d}; {logout}; fi; "
+            f"rm -rf {d}")
 
 
 # ---------- the run ----------
@@ -1172,6 +1206,7 @@ async def _run_script(plan: Plan, out: Out) -> bool:
     conns: dict[str, AgentConn] = {}
     alive: list[Target] = []
     failed_at: str | None = None
+    docker = docker_dir(plan.no) if plan.registries else ""
 
     def bump(t: Target, what: str) -> None:
         tally.setdefault(t.name, {"ok": 0, "failed": 0, "skipped": 0})[what] += 1
@@ -1262,8 +1297,10 @@ async def _run_script(plan: Plan, out: Out) -> bool:
             header("레지스트리 로그인", "레지스트리 로그인 (읽기 전용 토큰, 스크립트에 노출하지 않아요)")
 
             async def login(t, conn):
+                if await conn.run(out, docker_dir_setup(docker), timeout=60) != 0:
+                    raise ValueError("레지스트리 로그인 폴더를 만들지 못했어요")
                 for r in plan.registries:
-                    rc = await conn.run(out, f"docker login {shlex.quote(r.host)} -u {shlex.quote(r.user)} --password-stdin",
+                    rc = await conn.run(out, f"export DOCKER_CONFIG={docker}; docker login {shlex.quote(r.host)} -u {shlex.quote(r.user)} --password-stdin",
                                         stdin=r.password + "\n")
                     if rc != 0:
                         raise ValueError(f"docker login {r.host} 실패 (종료 코드 {rc})")
@@ -1283,7 +1320,7 @@ async def _run_script(plan: Plan, out: Out) -> bool:
             header(st["name"], st["name"])
             for cmd in [c for c in st["run"].splitlines() if c.strip()][:6]:
                 out.line("", f"$ {cmd}")
-            body = script_text(plan.variables, st["run"])
+            body = (f"export DOCKER_CONFIG={docker}\n" if docker else "") + script_text(plan.variables, st["run"])
 
             async def step(t, conn, body=body):
                 rc = await conn.run(out, SHELL, stdin=body)
@@ -1299,11 +1336,10 @@ async def _run_script(plan: Plan, out: Out) -> bool:
             for t in plan.targets:
                 conn = conns.get(t.name)
                 if conn:
-                    for r in plan.registries:
-                        try:
-                            await conn.run(out, f"docker logout {shlex.quote(r.host)}", echo=False, timeout=60)
-                        except (AgentError, ValueError):
-                            pass
+                    try:
+                        await conn.run(out, docker_dir_cleanup(docker, [r.host for r in plan.registries]), echo=False, timeout=60)
+                    except (AgentError, ValueError):
+                        pass
                     out.line("g", f"ok: [{t.name}]")
         out.line("h", "PLAY RECAP " + "*" * 30)
         for t in plan.targets:

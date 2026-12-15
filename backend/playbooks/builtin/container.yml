@@ -27,22 +27,36 @@
 
     - name: Pull the image
       block:
+        # 배포마다 로그인 폴더를 따로 써요: 같은 서버의 다른 배포가 끝나면서 이 로그인을 지우지 않아요.
+        - name: Registry login folder
+          when: registry_password is defined
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: wharfline-docker-
+          register: docker_dir
+          changed_when: false
+
         - name: Registry login (read-only token)
           when: registry_password is defined
           ansible.builtin.command:
             cmd: docker login {{ registry_host | quote }} -u {{ registry_user | quote }} --password-stdin
             stdin: "{{ registry_password }}"
+          environment:
+            DOCKER_CONFIG: "{{ docker_dir.path }}"
           no_log: true
           changed_when: false
 
         - name: Pull {{ image_ref }}
           ansible.builtin.command: docker pull {{ image_ref | quote }}
+          environment: "{{ {'DOCKER_CONFIG': docker_dir.path} if docker_dir.path is defined else {} }}"
           register: pull
           changed_when: "'Downloaded newer image' in pull.stdout"
       always:
         - name: Registry logout
-          when: registry_password is defined
-          ansible.builtin.command: docker logout {{ registry_host | quote }}
+          when: docker_dir.path is defined
+          ansible.builtin.file:
+            path: "{{ docker_dir.path }}"
+            state: absent
           changed_when: false
 
     - name: Recreate container
