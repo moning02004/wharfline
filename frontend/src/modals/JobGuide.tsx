@@ -15,7 +15,7 @@ export const JOB_STEPS: { id: JobStepId; label: string }[] = [
   { id: "env", label: "환경 변수" },
   { id: "vars", label: "플레이북 변수" }, // only when the deploy method is a Git playbook
   { id: "access", label: "설정" }, // Compose 앱 / SSH 스크립트 also pick the images to track here
-  { id: "links", label: "링크" }, // web links of the deployed service
+  { id: "links", label: "링크·도메인" }, // web links of the deployed service, and its domains (nginx proxy)
   { id: "review", label: "확인" },
 ];
 

@@ -122,6 +122,8 @@ class Plan:
     done_label: str = ""
     secrets: list[str] = field(default_factory=list)
     trigger: str = ""
+    job_id: str = ""
+    sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
     pins: list[dict[str, Any]] = field(default_factory=list)
 
@@ -244,6 +246,9 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
         plan.env_label = f"{env.name} v{env.ver}"
         plan.secrets += [v for _, v in plan.env_vars]
 
+    plan.job_id = job.get("id") or ""
+    row = db.get(m.Job, plan.job_id) if plan.job_id else None
+    plan.sites = [dict(x) for x in (row.sites if row else None) or []]
     plan.registries = [Registry(host=r.host, user=r.user, password=r.get_secret() or "") for r in _registry_rows(db, job)]
     plan.secrets += [r.password for r in plan.registries]
     plan.done_label = f"{job['image'].split('/')[-1]}:{tag}" if job.get("image") else runner.method_label(job)
@@ -1146,6 +1151,7 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
     out.end("플레이북 실행", not failed and not nowhere)
 
     out.start("마무리")
+    await link_sites(plan, out, [(t, AgentConn(t)) for t in alive if t not in failed and t not in nowhere])
     out.line("", f"잠금 해제: {', '.join(t.name for t in alive)}")
     ok = not failed and not nowhere and not missing
     if ok:
@@ -1158,6 +1164,36 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
         out.line("r", f"✘ 배포 실패 · 서버 {len(failed)}대에서 ansible-playbook이 실패했어요")
     out.end("마무리", ok)
     return ok
+
+
+# ---------- 도메인 ----------
+
+async def link_sites(plan: Plan, out: Out, done: list[tuple[Target, Any]]) -> None:
+    """Route the job's domains on the servers it just deployed to (jobsites). Never fails the run."""
+    from . import jobsites
+
+    if not plan.sites or not done:
+        return
+    shown = ", ".join(x["domain"] for x in jobsites.active(plan.sites)) or "뺀 도메인 정리"
+    out.line("h", f"TASK [도메인 연결: {shown}] " + "*" * 10)
+    body = jobsites.script(plan.job_id, plan.sites)
+
+    async def one(t: Target, conn: Any) -> None:
+        try:
+            rc = await conn.run(out, SHELL, stdin=body, timeout=300)
+        except (AgentError, ValueError) as e:
+            out.line("y", f"[{t.name}] 도메인을 연결하지 못했어요: {e}")
+            return
+        if rc == 0:
+            out.line("g", f"ok: [{t.name}] 도메인 연결")
+        elif rc == 3:
+            out.line("y", f"[{t.name}] {jobsites.NO_PROXY}")
+        elif rc == 4:
+            out.line("y", f"[{t.name}] {jobsites.NO_WRITE}")
+        else:
+            out.line("y", f"[{t.name}] 도메인 연결을 확인해 주세요 (위 내용). 배포는 성공이에요.")
+
+    await asyncio.gather(*(one(t, c) for t, c in done))
 
 
 # ---------- SSH script jobs ----------
@@ -1341,6 +1377,7 @@ async def _run_script(plan: Plan, out: Out) -> bool:
                     except (AgentError, ValueError):
                         pass
                     out.line("g", f"ok: [{t.name}]")
+        await link_sites(plan, out, [(t, conns[t.name]) for t in alive])
         out.line("h", "PLAY RECAP " + "*" * 30)
         for t in plan.targets:
             x = tally.get(t.name)

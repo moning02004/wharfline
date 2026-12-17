@@ -674,6 +674,15 @@ export function JobDetail() {
                 ],
                 ["빌드 레포", j.buildRepos?.length ? <BuildRepoLines job={j} /> : <span className="text-muted">아직 없음 · 이미지를 푸시하면 저절로 연결돼요</span>, "!whitespace-normal"],
                 ["링크", j.links?.length ? <JobLinks job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
+                [
+                  "도메인",
+                  j.sites?.length ? (
+                    <span className="font-mono text-[12.5px]">{j.sites.map((x) => `${x.domain} → ${x.target}`).join(", ")}</span>
+                  ) : (
+                    <span className="text-muted">없음</span>
+                  ),
+                  "!whitespace-normal",
+                ],
                 ["안전장치", [j.protected && "운영 보호", j.rollback && "실패 시 되돌리기"].filter(Boolean).join(" · ") || "없음"],
                 [
                   "권한",

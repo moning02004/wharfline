@@ -20,6 +20,7 @@ from .. import deploystatus
 from .. import events
 from .. import executor
 from .. import githooks
+from .. import jobsites
 from .. import models as m
 from .. import playinspect
 from .. import repofiles
@@ -265,6 +266,11 @@ class LinkIn(BaseModel):
     url: str
 
 
+class SiteIn(BaseModel):
+    domain: str
+    target: str
+
+
 class ExtraImageIn(BaseModel):
     """A watched image besides the main one. VAR becomes $VAR_IMAGE, $VAR_TAG and $VAR_IMAGE_REF."""
     image: str
@@ -313,6 +319,7 @@ class JobIn(BaseModel):
     repoSource: RepoSourceIn | None = None  # file + script jobs; None: none on create, keep it on edit
     detectChanges: bool | None = None  # ask before deploying repo files that changed; None: off on create, keep on edit
     links: list[LinkIn] | None = None  # web links of the deployed service. None: none on create, keep the saved ones on edit
+    sites: list[SiteIn] | None = None  # 도메인 (app/jobsites.py). None: none on create, keep the saved ones on edit
 
 
 class JobUpdate(JobIn):
@@ -349,7 +356,7 @@ NO_EDIT = "이 작업을 고칠 권한이 없어요."
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "detect": "변경 감지",
+    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -488,6 +495,39 @@ def check_links(items: list[LinkIn]) -> list[dict[str, str]] | None:
         out.append({"name": (it.name.strip() or u.netloc)[:80], "url": url})
     if len(out) > MAX_LINKS:
         raise HTTPException(400, f"링크는 {MAX_LINKS}개까지 넣을 수 있어요.")
+    return out or None
+
+
+def check_sites(db: Session, items: list[SiteIn], self_id: str | None) -> list[dict[str, str]]:
+    """도메인: each once, each with a target, none another job routes."""
+    out: list[dict[str, str]] = []
+    for it in items:
+        if not it.domain.strip() and not it.target.strip():
+            continue
+        try:
+            site = {"domain": jobsites.clean_domain(it.domain), "target": jobsites.clean_target(it.target)}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if any(x["domain"] == site["domain"] for x in out):
+            raise HTTPException(400, f"도메인 {site['domain']}을(를) 두 번 넣었어요.")
+        out.append(site)
+    if len(out) > jobsites.MAX_SITES:
+        raise HTTPException(400, f"도메인은 {jobsites.MAX_SITES}개까지 넣을 수 있어요.")
+    taken = {x["domain"]: j.name for j in db.scalars(select(m.Job).where(m.Job.sites.is_not(None)))
+             if j.id != self_id for x in jobsites.active(j.sites)}
+    for x in out:
+        if x["domain"] in taken:
+            raise HTTPException(400, f"도메인 {x['domain']}은(는) 배포 작업 '{taken[x['domain']]}'에서 이미 쓰고 있어요.")
+    return out
+
+
+def with_site_links(links: list[dict[str, str]] | None, sites: list[dict[str, str]], before: list[dict[str, str]]) -> list[dict[str, str]] | None:
+    """A domain just added becomes a link too (https://<domain>), unless a link already goes there."""
+    out = list(links or [])
+    hosts = {urlparse(x["url"]).hostname for x in out}
+    for x in sites:
+        if x["domain"] not in hosts and x["domain"] not in {b["domain"] for b in before} and len(out) < MAX_LINKS:
+            out.append({"name": x["domain"], "url": f"https://{x['domain']}"})
     return out or None
 
 
@@ -802,7 +842,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         raise HTTPException(403, s.NO_PERM)  # pasting writes new .env values
     if not s.can(me, "run_protected"):
         body.protected, body.hook, body.hookRule = True, False, "v"  # Deployers: protected on, auto-deploy off
-        body.buildRepos, body.autoDelay = None, None
+        body.buildRepos, body.autoDelay, body.sites = None, None, None
     name = check_name(db, body.name)
     check_target(db, body.inventory, body.targets)
     editors = check_editors(db, body.editors)
@@ -841,7 +881,9 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
     )
     refs = buildrepos.refs_of(ref, extras)
     job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
-    job.links = check_links(body.links or [])
+    sites = check_sites(db, body.sites or [], None)
+    job.sites = sites or None
+    job.links = with_site_links(check_links(body.links or []), sites, [])
     db.add(job)
     share_links(db, job, [])
     save_secret_vars(db, job.id, secret_vars)
@@ -865,6 +907,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         body.protected, body.hook, body.hookRule = job.protected, job.hook, job.hook_rule  # Deployers can't change 운영 보호 or 자동 배포
         body.autoDelay = job.auto_delay
         body.buildRepos = None  # nor where auto-deploys come from
+        body.sites = None  # nor which domains the servers' proxy routes to it
     name = check_name(db, body.name, self_id=job.id)
     check_target(db, body.inventory, body.targets)
     editors = check_editors(db, body.editors)
@@ -919,7 +962,9 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "detect": bool(detect) and repo is not None and script is not None,
         "build": buildrepos.refit(job.build_repos, ref, extra_images) if body.buildRepos is None
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
+        "sites": jobsites.active(job.sites) if body.sites is None else check_sites(db, body.sites, job.id),
     }
+    new["links"] = with_site_links(new["links"], new["sites"], jobsites.active(job.sites))
     old = {
         "name": job.name, "playbook": (job.repo, job.book, job.script, job.service_path, job.compose), "files": job.files,
         "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar")} for x in job.extra_images or []], "target": (job.inventory, list(job.targets or [])),
@@ -929,6 +974,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "vars": ([list(x) for x in job.play_vars or []], current_secret),
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
+        "sites": jobsites.active(job.sites),
         "detect": job.detect_changes,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
@@ -952,6 +998,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.build_repos = new["build"]
     job.detect_changes = new["detect"]
     job.links = new["links"]
+    job.sites = jobsites.merge(job.sites, new["sites"])
     share_links(db, job, old["build"])
 
     if changed:

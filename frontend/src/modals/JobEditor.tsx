@@ -472,6 +472,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     (job?.buildRepos ?? []).map((r) => ({ id: ++stepSeq, url: r.url || r.repo, branch: r.branch ?? "", images: r.images, on: r.on, check: r.check })),
   );
   const [links, setLinks] = useState<LinkDraft[]>(() => (job?.links ?? []).map((l) => ({ ...l, id: ++stepSeq })));
+  const [sites, setSites] = useState<SiteDraft[]>(() => (job?.sites ?? []).map((x) => ({ ...x, id: ++stepSeq })));
   const [prot, setProt] = useState(job ? job.protected : true);
   const lock = job?.lock ?? true; // kept as saved: a job always deploys one run at a time now
   const [rb, setRb] = useState(job?.rollback ?? true);
@@ -754,6 +755,14 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
         return "";
       }
       case "links": {
+        const usedSites = sites.filter((x) => x.domain.trim() || x.target.trim());
+        if (usedSites.length > 10) return "도메인은 10개까지 넣을 수 있어요.";
+        const badDomain = usedSites.find((x) => !siteDomain(x.domain));
+        if (badDomain) return `도메인 ${badDomain.domain || "(빈 칸)"}을(를) 확인해 주세요. 예: test.domain.com`;
+        const badTarget = usedSites.find((x) => !SITE_TARGET.test(x.target.trim()));
+        if (badTarget) return `${badTarget.domain}: 연결할 대상을 app:3000(서비스 이름:포트)이나 3000(서버의 포트)처럼 적어 주세요.`;
+        const twice = usedSites.find((x, i) => usedSites.findIndex((y) => siteDomain(y.domain) === siteDomain(x.domain)) !== i);
+        if (twice) return `도메인 ${siteDomain(twice.domain)}을(를) 두 번 넣었어요.`;
         const used = links.filter((l) => l.url.trim() || l.name.trim());
         if (used.length > 20) return "링크는 20개까지 넣을 수 있어요.";
         const bad = used.find((l) => !linkUrl(l.url));
@@ -863,6 +872,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     detectChanges: ((source === "script" && takeFromRepo) || (source === "compose" && composeFrom === "git")) && detect,
     buildRepos: usedRepos.map((r) => ({ url: r.url.trim(), branch: r.branch.trim(), images: pickedImages(r, imageChoices), on: r.on })),
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
+    ...(fixedSafety ? {} : { sites: sites.filter((x) => x.domain.trim() || x.target.trim()).map((x) => ({ domain: x.domain.trim(), target: x.target.trim() })) }),
     protected: prot,
     lock,
     rollback: rb,
@@ -2021,6 +2031,21 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
 
       case "links":
         return (
+          <>
+          <Field
+            label={
+              <>
+                도메인 <span className="text-muted font-normal text-[12.5px]">선택</span>
+              </>
+            }
+            hint={
+              fixedSafety
+                ? "도메인은 Owner와 Admin만 바꿀 수 있어요."
+                : "배포가 끝나면 배포한 서버의 nginx 프록시(/srv/nginx)에 도메인을 연결하고 https 인증서를 받아요. 서버에서 add-site.sh를 실행하는 것과 같아요. 서버에 nginx 프록시가 설치돼 있고, 도메인의 DNS가 그 서버를 가리켜야 해요. 뺀 도메인은 다음 배포 때 서버에서도 빠져요."
+            }
+          >
+            <SiteRows items={sites} onChange={setSites} disabled={fixedSafety} />
+          </Field>
           <Field
             label={
               <>
@@ -2031,6 +2056,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           >
             <LinkRows items={links} onChange={setLinks} />
           </Field>
+          </>
         );
 
       case "review": {
@@ -2081,6 +2107,17 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           ["access", "설정", `${editorsSummary} · ${safetySummary}${usedRepos.length ? ` · 빌드 레포 ${usedRepos.map((r) => r.url.trim()).join(", ")}` : ""}`],
           [
             "links",
+            "도메인",
+            sites.some((x) => x.domain.trim()) ? (
+              <span className="font-mono text-[12.5px] break-all">
+                {sites.filter((x) => x.domain.trim()).map((x) => `${siteDomain(x.domain) ?? x.domain} → ${x.target.trim()}`).join(", ")}
+              </span>
+            ) : (
+              <span className="text-faint">없음</span>
+            ),
+          ],
+          [
+            "links",
             "링크",
             links.some((l) => l.url.trim()) ? (
               <span className="font-mono text-[12.5px] break-all">{links.filter((l) => l.url.trim()).map((l) => linkUrl(l.url) ?? l.url).join(", ")}</span>
@@ -2093,7 +2130,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
           <Field label="확인">
             <div className="flex flex-col rounded-lg border border-line divide-y divide-line">
               {rows.map(([id, label, value]) => (
-                <div key={id} className="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-[112px_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 items-center px-3.5 py-2.5 text-[13px]">
+                <div key={label} className="grid grid-cols-[minmax(0,1fr)] sm:grid-cols-[112px_minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 items-center px-3.5 py-2.5 text-[13px]">
                   <span className="text-muted text-[12.5px]">{label}</span>
                   <span className="min-w-0">{value}</span>
                   {editing && (
@@ -2632,6 +2669,16 @@ const HOOK_PRESETS: { value: string; label: string }[] = [
 
 /** Which new tags start an auto-deploy. "re:<regex>" must match the whole tag. */
 type LinkDraft = { id: number; name: string; url: string };
+type SiteDraft = { id: number; domain: string; target: string };
+
+const SITE_DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const SITE_TARGET = /^(?:[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:)?(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$/;
+
+/** A domain as saved (lower case, no scheme or path); null when it isn't one. */
+function siteDomain(text: string): string | null {
+  const d = text.trim().toLowerCase().replace(/\.$/, "").replace(/^https?:\/\//, "").split("/")[0];
+  return SITE_DOMAIN.test(d) && d.length <= 253 ? d : null;
+}
 
 /** An address as saved: https:// added when no scheme is written; null when it isn't an http(s) address. */
 export function linkUrl(text: string): string | null {
@@ -2758,6 +2805,40 @@ function BuildRepoRows({ items, choices, onChange, disabled }: { items: BuildRep
         </div>
       )}
       {disabled && !items.length && <span className="text-[12.5px] text-muted">없음</span>}
+    </div>
+  );
+}
+
+/** 도메인: the domain and what on the server it goes to. */
+function SiteRows({ items, onChange, disabled }: { items: SiteDraft[]; onChange: (x: SiteDraft[]) => void; disabled?: boolean }) {
+  const set = (id: number, patch: Partial<SiteDraft>) => onChange(items.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  const cols = "grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)_auto] gap-2";
+  return (
+    <div className="flex flex-col gap-2">
+      {items.length > 0 && (
+        <div className={cx(cols, "text-[12px] font-medium text-muted")}>
+          <span>도메인</span>
+          <span>연결할 대상 (서비스:포트)</span>
+          <span className="w-[32px]" />
+        </div>
+      )}
+      {items.map((x) => (
+        <div key={x.id} className={cx(cols, "items-center")}>
+          <Input mono aria-label="도메인" placeholder="test.domain.com" value={x.domain} disabled={disabled} onChange={(e) => set(x.id, { domain: e.target.value })} />
+          <Input mono aria-label="연결할 대상" placeholder="app:3000" value={x.target} disabled={disabled} onChange={(e) => set(x.id, { target: e.target.value })} />
+          <span className="inline-flex w-[32px] justify-end">
+            {!disabled && <Button size="sm" variant="ghost" iconOnly icon="trash" aria-label="도메인 빼기" onClick={() => onChange(items.filter((y) => y.id !== x.id))} />}
+          </span>
+        </div>
+      ))}
+      {disabled && !items.length && <span className="text-[12.5px] text-muted">없음</span>}
+      {!disabled && (
+        <div>
+          <Button size="sm" icon="plus" onClick={() => onChange([...items, { id: ++stepSeq, domain: "", target: "" }])}>
+            도메인 더하기
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

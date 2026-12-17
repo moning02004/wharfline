@@ -356,6 +356,9 @@ class Job(Base):
     # Seconds an auto-deploy waits after a push or a finished build for more of the same release; None: the server's
     # default (runner.AUTO_DELAY, WHARFLINE_AUTO_DELAY).
     auto_delay: Mapped[int | None] = mapped_column(Integer)
+    # 도메인: routed through each server's nginx proxy after a deploy (app/jobsites.py): [{domain, target}], and
+    # {domain, gone: true} for ones taken off, which the next deploy removes.
+    sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
     def to_dict(self) -> dict[str, Any]:
@@ -385,6 +388,7 @@ class Job(Base):
                 if self.script is not None and not self.compose and self.repo and self.book and r else None,
                 "detectChanges": self.detect_changes,
                 "autoDelay": self.auto_delay,
+                "sites": [{"domain": x["domain"], "target": x["target"]} for x in self.sites or [] if not x.get("gone")],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
                 "createdBy": self.created_by}

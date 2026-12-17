@@ -170,6 +170,8 @@ export interface Job {
   buildRepos?: BuildRepo[];
   /** Web links of the deployed service. */
   links?: JobLink[];
+  /** 도메인: routed to the job's app through each server's nginx proxy (/srv/nginx) after a deploy. */
+  sites?: JobSite[];
   protected: boolean;
   lock: boolean;
   rollback: boolean;
@@ -222,6 +224,11 @@ export interface Build {
   activeCount?: number; // how many builds of the repo run now (the one shown is the newest started)
   /** Next to a job: where the deploy of this successful build is. A build the job already deployed isn't shown at all. */
   deployStage?: "waiting" | "approval" | "deploying" | null;
+}
+
+export interface JobSite {
+  domain: string;
+  target: string; // "app:3000" (service or container : port) or "3000" (the server's own port)
 }
 
 export interface JobLink {

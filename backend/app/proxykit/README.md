@@ -10,6 +10,9 @@ cd /srv/nginx
 ./script/remove-site.sh test.domain.com            # 도메인 빼기 (--delete-cert: 인증서도 지우기)
 ```
 
+Wharfline 배포 작업의 **링크·도메인**에 도메인을 넣으면, 배포가 끝날 때 Wharfline이 `add-site.sh`를 대신 실행해요.
+그렇게 연결한 사이트는 `sites/<도메인>`에 `WHARFLINE_JOB=<작업 id>`가 붙고, 작업에서 도메인을 빼면 다음 배포 때 지워져요.
+
 ## 대상 쓰는 법
 
 | 대상 | 뜻 |

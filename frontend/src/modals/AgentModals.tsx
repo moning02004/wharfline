@@ -517,7 +517,8 @@ export function ProxyInstallModal({ inventory: inv, ix, onClose }: { inventory: 
             <>
               {r.ok && (
                 <Banner tone="info" icon="check" title="설치했어요">
-                  서버에서 <span className="font-mono">cd /srv/nginx && ./script/add-site.sh test.domain.com test:3000</span> 로 도메인을 연결해요.
+                  배포 작업 편집 → 링크·도메인에 도메인을 넣으면 배포할 때 저절로 연결돼요. 서버에서 직접 하려면{" "}
+                  <span className="font-mono">cd /srv/nginx && ./script/add-site.sh test.domain.com test:3000</span> 을 실행해요.
                 </Banner>
               )}
               {r.warning && (
