@@ -5,7 +5,7 @@ import { ROUTES, useApp } from "../lib/app";
 import type { Job, Session } from "../lib/types";
 import { Icon } from "./Icon";
 import { QuickNav } from "./QuickNav";
-import { Button, cx } from "./ui";
+import { Button, Loading, cx } from "./ui";
 
 function useTheme() {
   const isDark = () =>
@@ -57,11 +57,10 @@ const SECTIONS = [
   { grp: "배포", label: "배포" },
   { grp: "리소스", label: "리소스" },
   { grp: "관리", label: "관리" },
-  { grp: "프로토타입", label: "설계 노트" },
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { session, setSession, canSee, viewAs, version, openModal } = useApp();
+  const { session, setSession, canSee, accessReady, viewAs, version, openModal } = useApp();
   const { dark, toggle } = useTheme();
   const loc = useLocation();
   // A detail page (/jobs/abc) belongs to its list's menu.
@@ -180,7 +179,7 @@ export function Layout({ children }: { children: ReactNode }) {
         )}
         <main id="content" className="flex-1 min-w-0 flex flex-col gap-6">
           {viewAs && <PreviewBar />}
-          {canSee(route.id) ? children : <Denied label={route.label} />}
+          {canSee(route.id) ? children : accessReady ? <Denied label={route.label} /> : <Loading />}
         </main>
       </div>
     </div>

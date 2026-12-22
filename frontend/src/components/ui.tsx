@@ -80,7 +80,7 @@ export function CardHeader({ title, sub, children, className }: { title: ReactNo
   return (
     <div className={cx("flex items-center justify-between gap-3 px-5 py-3.5 border-b border-line flex-wrap", className)}>
       <div className="min-w-0">
-        <h2 className="m-0 text-[13px] font-semibold">{title}</h2>
+        <h2 className="m-0 text-[14.5px] font-bold tracking-[-0.01em]">{title}</h2>
         {sub && <p className="mt-0.5 text-[12px] text-muted">{sub}</p>}
       </div>
       {children && <div className="flex items-center gap-1.5 flex-wrap">{children}</div>}
@@ -179,7 +179,8 @@ export function Chip({ tone = "neutral", mono, icon, children, className }: { to
   );
 }
 
-/** A run's or job's state, in the same words everywhere: 대기, 배포중, 완료, 실패 (and 취소, 거절). */
+/** A run's or job's state, in the same words and colors everywhere:
+ *  green 완료 · red 실패/거절 · amber 승인 대기 · blue 배포중/차례 대기 (moving) · gray 취소. */
 export function StatusPill({ status }: { status: Status }) {
   switch (status) {
     case "ok":
@@ -197,7 +198,7 @@ export function StatusPill({ status }: { status: Status }) {
     case "approval":
       return (
         <Dot tone="warn" pulse>
-          대기
+          승인 대기
         </Dot>
       );
     case "rejected":

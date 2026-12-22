@@ -29,7 +29,8 @@ export const ROUTES = [
   { id: "members", path: "/members", label: "멤버와 권한", icon: "users", grp: "관리" },
   { id: "security", path: "/security", label: "보안", icon: "shield", grp: "관리" },
   { id: "notify", path: "/notify", label: "배포 알림", icon: "bell", grp: "관리" },
-  { id: "notes", path: "/notes", label: "설계 노트", icon: "note", grp: "프로토타입" },
+  // 설계 노트 is reference material, not an operating task: it sits at the end of 관리 instead of the top bar.
+  { id: "notes", path: "/notes", label: "설계 노트", icon: "note", grp: "관리" },
 ] as const;
 export type RouteId = (typeof ROUTES)[number]["id"];
 export const ROLES: Role[] = ["Owner", "Admin", "Deployer", "Viewer"];
@@ -80,6 +81,8 @@ interface AppCtx {
   menus: string[] | null;
   reloadAccess: () => void;
   canSee: (id: string) => boolean;
+  /** The menus the member may see have loaded (canSee is meaningful). */
+  accessReady: boolean;
   /** Whether the shown role (mine, or the previewed member's) may do `action`. Buttons follow this. */
   can: (action: Action) => boolean;
   toast: (msg: string, tone?: ToastTone) => void;
@@ -104,7 +107,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [serviceName]);
   const [now, setNow] = useState(Date.now());
   const [viewAs, setViewAsState] = useState<Member | null>(null);
-  const [access, setAccess] = useState<{ menus: string[] | null; role: Role | null }>({ menus: [], role: null });
+  // ready: /access has answered once. Until then no menu is known, so pages wait instead of saying 권한 없음.
+  const [access, setAccess] = useState<{ menus: string[] | null; role: Role | null; ready?: boolean }>({ menus: [], role: null });
   const [accessSeq, setAccessSeq] = useState(0);
   const reloadAccess = useCallback(() => setAccessSeq((x) => x + 1), []);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -120,7 +124,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (session?.loggedIn) api.get<{ menus: string[] | null; role: Role | null }>("/access").then(setAccess).catch(() => {});
+    if (session?.loggedIn) api
+        .get<{ menus: string[] | null; role: Role | null }>("/access")
+        .then((a) => setAccess({ ...a, ready: true }))
+        .catch(() => setAccess((a) => ({ ...a, ready: true })));
   }, [session?.loggedIn, session?.me?.email, viewAs, accessSeq]);
 
   useEffect(() => {
@@ -290,7 +297,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppCtx>(
     () => ({
-      session, setSession, sudoActive, endSudo, withSudo, viewAs, setViewAs, role, menus: access.menus, reloadAccess, canSee, can,
+      session, setSession, sudoActive, endSudo, withSudo, viewAs, setViewAs, role, menus: access.menus, reloadAccess, canSee, accessReady: !!access.ready, can,
       toast, openModal, closeModal, version, live, refresh, runAction,
     }),
     [session, sudoActive, endSudo, withSudo, viewAs, setViewAs, role, access, reloadAccess, canSee, can, toast, openModal, closeModal, version, live, refresh, runAction],

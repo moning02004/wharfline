@@ -1,12 +1,13 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useApi, useApp } from "../lib/app";
-import type { Dashboard as D, DashboardAlert } from "../lib/types";
-import type { IconName } from "../components/Icon";
+import type { Dashboard as D, DashboardAlert, Inventory, Job } from "../lib/types";
+import { Icon, type IconName } from "../components/Icon";
 import { since, stamp } from "../lib/time";
 import { ApprovalButtons, shortImage, useRun } from "../modals/RunModals";
 import { BuildBadge } from "../components/BuildBadge";
-import { AddJobModal } from "./Jobs";
-import { Button, Byline, Card, CardHeader, Chip, Dot, ListItem, Loading, PageHeader, StatusPill, TableWrap } from "../components/ui";
+import { MoreMenu } from "../components/Menu";
+import { AddJobModal, DeployState, useJobActions } from "./Jobs";
+import { Button, Byline, Card, CardHeader, Chip, Loading, StatusPill, TableWrap, cx } from "../components/ui";
 
 const ALERT_ICON: Record<DashboardAlert["kind"], IconName> = {
   hostKey: "alert",
@@ -16,137 +17,276 @@ const ALERT_ICON: Record<DashboardAlert["kind"], IconName> = {
   tfa: "shield",
 };
 
-/** Dashboard: 바로 실행 on top, then 최근 실행 | 알림. */
+/** The same three colors as everywhere: red needs fixing, amber needs a look, gray is a suggestion. */
+const ALERT_TONE: Record<DashboardAlert["tone"], string> = {
+  bad: "bg-bad-soft text-bad",
+  warn: "bg-warn-soft text-warn",
+  neutral: "bg-surface-2 text-muted",
+};
+
+/** Most urgent first: failed, then waiting/moving, then never deployed, then fine. */
+const JOB_RANK: Record<Job["last"]["status"], number> = { bad: 0, rejected: 0, approval: 1, run: 2, queued: 2, warn: 3, cancel: 4, ok: 5 };
+
+/**
+ * Dashboard: one look says what is fine and what is not.
+ * 1) a health line with counts, 2) 지금 확인할 것 (only when there is something),
+ * 3) every job's state with 배포·이전 배포 on the row, 4) recent runs.
+ */
 export default function Dashboard() {
   const { data } = useApi<D>("/dashboard");
-  const { can, openModal } = useApp();
-  const { confirm, openLog } = useRun();
+  const { can, canSee, openModal } = useApp();
+  // Servers without an agent are skipped by every deploy: worth a line here, not only on the inventory page.
+  const { data: inventories } = useApi<Inventory[]>(canSee("inventory") ? "/inventory" : null);
+  const { openLog } = useRun();
   const nav = useNavigate();
   if (!data) return <Loading />;
 
+  const jobs = [...data.jobs].sort((a, b) => JOB_RANK[a.last.status] - JOB_RANK[b.last.status]);
+  // A job whose last deploy failed is a problem even when the server's alert list left it out (it only looks back a few days).
+  const failedAlerts = new Set(data.alerts.filter((a) => a.kind === "failed").map((a) => a.title));
+  const alerts: DashboardAlert[] = [
+    ...data.alerts.filter((a) => a.tone === "bad"),
+    ...jobs
+      .filter((j) => j.last.status === "bad" && !failedAlerts.has(`${j.name} 배포 실패`))
+      .map((j) => ({
+        kind: "failed" as const,
+        tone: "bad" as const,
+        title: `${j.name} 배포 실패`,
+        sub: [j.tagNow, j.last.status === "bad" ? `${since(j.last.at, j.last.time)} 마지막 배포` : ""].filter(Boolean).join(" · "),
+        to: `/jobs/${encodeURIComponent(j.id)}`,
+      })),
+    ...data.alerts.filter((a) => a.tone !== "bad"),
+  ];
+  const noAgent = (inventories ?? []).flatMap((i) => i.hosts).filter((h) => h.mode !== "agent");
+  if (noAgent.length) {
+    const firstNeutral = alerts.findIndex((a) => a.tone === "neutral");
+    alerts.splice(firstNeutral < 0 ? alerts.length : firstNeutral, 0, {
+      kind: "offline",
+      tone: "warn",
+      title: `에이전트 없는 서버 ${noAgent.length}대`,
+      sub: `${noAgent.slice(0, 4).map((h) => h.name).join(", ")}${noAgent.length > 4 ? " 외" : ""} · 배포에서 빠져요`,
+      to: "/inventory",
+    });
+  }
+  const bad = alerts.filter((a) => a.tone === "bad").length;
+  const warn = alerts.filter((a) => a.tone === "warn").length;
+  const jobsBad = jobs.filter((j) => j.last.status === "bad" || j.last.status === "rejected").length;
+  const jobsMoving = jobs.filter((j) => ["run", "queued", "approval"].includes(j.last.status)).length;
+  const jobsOk = jobs.filter((j) => j.last.status === "ok").length;
+  const { hostsOnline, hostsTotal } = data.stats;
+
+  const health =
+    bad > 0
+      ? { tone: "bad" as const, icon: "alert" as IconName, title: `문제 ${bad}건`, text: "지금 손봐야 할 것이 있어요. 아래 목록부터 확인하세요." }
+      : warn > 0
+        ? { tone: "warn" as const, icon: "alert" as IconName, title: `확인할 것 ${warn}건`, text: "급한 문제는 없지만 살펴볼 것이 있어요." }
+        : { tone: "ok" as const, icon: "check" as IconName, title: "모두 정상이에요", text: "실패한 배포나 응답 없는 서버가 없어요." };
+
   return (
     <>
-      <PageHeader title={`안녕하세요, ${data.me.name}님`}>
-        {can("job_create") && (
-          <Button variant="primary" icon="plus" onClick={() => openModal((c) => <AddJobModal onClose={c} />)}>
-            작업 추가
-          </Button>
+      {/* 1. health: one sentence and four numbers */}
+      <section
+        aria-label="전체 상태"
+        className={cx(
+          "rounded-[18px] shadow-soft overflow-hidden",
+          health.tone === "bad" ? "bg-bad-soft" : health.tone === "warn" ? "bg-warn-soft" : "bg-ok-soft",
         )}
-      </PageHeader>
+      >
+        <div className="flex items-center gap-4 flex-wrap px-6 pt-5 pb-4">
+          <span
+            className={cx(
+              "grid place-items-center size-11 rounded-full flex-none text-white",
+              health.tone === "bad" ? "bg-bad" : health.tone === "warn" ? "bg-warn" : "bg-ok",
+            )}
+          >
+            <Icon name={health.icon} className="size-5" strokeWidth={2.4} />
+          </span>
+          <div className="flex-1 min-w-0">
+            <h1 className="m-0 text-[24px] font-extrabold tracking-[-0.03em] leading-tight text-fg">{health.title}</h1>
+            <p className="m-0 mt-0.5 text-[13px] text-muted">
+              {health.text} <span className="text-faint">· {data.me.name}님</span>
+            </p>
+          </div>
+          {can("job_create") && (
+            <Button variant="primary" icon="plus" onClick={() => openModal((c) => <AddJobModal onClose={c} />)}>
+              작업 추가
+            </Button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-px bg-line border-t border-line">
+          <Stat label="실패한 작업" value={jobsBad} tone={jobsBad ? "bad" : "ok"} onClick={() => nav("/jobs")} />
+          <Stat label="진행·승인 대기" value={jobsMoving} tone={jobsMoving ? "accent" : "neutral"} onClick={() => nav("/runs")} />
+          <Stat label="정상 작업" value={`${jobsOk}/${jobs.length}`} tone="ok" onClick={() => nav("/jobs")} />
+          <Stat
+            label="응답하는 서버"
+            value={`${hostsOnline}/${hostsTotal}`}
+            tone={hostsOnline < hostsTotal ? "warn" : "ok"}
+            onClick={() => nav("/inventory")}
+          />
+        </div>
+      </section>
 
-      <Card>
-        <CardHeader title="바로 실행">
-          <Button size="sm" variant="ghost" onClick={() => nav("/jobs")}>
-            배포 작업 보기
-          </Button>
-        </CardHeader>
-        {data.jobs.length ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-3 p-4">
-            {data.jobs.map((j) => (
-              <div key={j.id} className="flex flex-col gap-2.5 p-3.5 rounded-2xl bg-surface-2 shadow-[inset_0_0_0_1px_var(--border)] min-w-0">
-                <div className="min-w-0">
-                  <b className="block text-[14px] font-semibold truncate" title={j.name}>
-                    {j.name}
-                  </b>
-                  <span className="block mt-0.5 font-mono text-[11.5px] text-muted truncate" title={`${shortImage(j) ?? j.playbook.path} → ${j.targetLabel}`}>
-                    {shortImage(j) ?? j.playbook.path} → {j.targetLabel} ({j.targetHosts.length}대)
-                  </span>
+      {/* 2. what to look at now: shown only when there is something */}
+      {alerts.length > 0 && (
+        <Card>
+          <CardHeader title="지금 확인할 것" sub="심각한 것부터 보여요">
+            {data.alertsMore > 0 && <Chip>+{data.alertsMore}</Chip>}
+          </CardHeader>
+          {alerts.map((a) => {
+            const open = () => (a.run ? openLog(a.run) : a.to && nav(a.to));
+            return (
+              <div key={`${a.kind}-${a.run ?? a.title}`} className="flex items-center gap-3.5 px-5 py-3 border-b border-line last:border-b-0 min-w-0">
+                <span className={cx("grid place-items-center size-8 rounded-full flex-none", ALERT_TONE[a.tone])}>
+                  <Icon name={ALERT_ICON[a.kind]} className="size-4" />
+                </span>
+                <div className="flex-1 min-w-0">
+                  <button type="button" className="block max-w-full text-left font-semibold text-[14px] truncate hover:underline" onClick={open}>
+                    {a.title}
+                  </button>
+                  <div className="text-[12.5px] text-muted truncate">{a.sub}</div>
                 </div>
-                {(j.build || (j.extraImages ?? []).some((x) => x.build)) && (
-                  <span className="flex flex-wrap gap-1">
-                    <BuildBadge build={j.build} />
-                    {(j.extraImages ?? []).map((x) => (x.build ? <BuildBadge key={x.var || x.ref} build={x.build} /> : null))}
-                  </span>
-                )}
-                {can("run") && (
-                  <Button size="sm" className="mt-auto self-start" icon={j.protected && !can("run_protected") ? "lock" : "play"} onClick={() => confirm(j)}>
-                    {j.protected && !can("run_protected") ? "승인 요청" : "실행"}
+                {a.kind === "approval" && a.run && can("approve") ? (
+                  <ApprovalButtons no={a.run} />
+                ) : (
+                  <Button size="sm" variant={a.tone === "bad" ? "primary" : undefined} onClick={open}>
+                    {a.run ? "로그 보기" : a.kind === "failed" ? "작업 보기" : "확인하기"}
                   </Button>
                 )}
               </div>
-            ))}
-          </div>
-        ) : (
-          <p className="m-0 px-4 py-6 text-center text-muted">아직 배포 작업이 없어요.</p>
-        )}
+            );
+          })}
+        </Card>
+      )}
+
+      {/* 3. every job, problems first, with deploy and rollback on the row */}
+      <Card>
+        <CardHeader title="배포 작업 상태" sub="문제 있는 작업이 위에 와요">
+          <Button size="sm" variant="ghost" onClick={() => nav("/jobs")}>
+            전체 관리
+          </Button>
+        </CardHeader>
+        {jobs.length ? <JobStateTable jobs={jobs} /> : <p className="m-0 px-5 py-8 text-center text-muted">아직 배포 작업이 없어요.</p>}
       </Card>
 
-      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-4 items-start">
-        <Card>
-          <CardHeader title="최근 실행">
-            <Button size="sm" variant="ghost" onClick={() => nav("/runs")}>
-              전체 보기
-            </Button>
-          </CardHeader>
-          <TableWrap>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>실행</th>
-                  <th>작업</th>
-                  <th>상태</th>
-                  <th>시간</th>
+      {/* 4. recent runs */}
+      <Card>
+        <CardHeader title="최근 실행">
+          <Button size="sm" variant="ghost" onClick={() => nav("/runs")}>
+            실행 기록 전체
+          </Button>
+        </CardHeader>
+        <TableWrap>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th className="w-[90px]">실행</th>
+                <th>작업</th>
+                <th className="w-[120px]">상태</th>
+                <th className="w-[120px]">버전</th>
+                <th className="w-[110px]">시간</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.recentRuns.map((r) => (
+                <tr key={r.no} className="click" onClick={() => openLog(r.no)}>
+                  <td className="font-mono text-muted">#{r.no}</td>
+                  <td>
+                    {r.job}
+                    <Byline label="실행" name={r.by} />
+                  </td>
+                  <td>
+                    <StatusPill status={r.status} />
+                  </td>
+                  <td className="font-mono text-[12.5px]">{r.tag && r.tag !== "-" ? r.tag : <span className="text-faint">-</span>}</td>
+                  <td className="text-muted" title={stamp(r.at)}>
+                    {since(r.at, r.time)}
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {data.recentRuns.map((r) => (
-                  <tr key={r.no} className="click" onClick={() => openLog(r.no)}>
-                    <td className="font-mono">#{r.no}</td>
-                    <td>
-                      {r.job}
-                      <Byline label="실행" name={r.by} />
-                    </td>
-                    <td>
-                      <StatusPill status={r.status} />
-                    </td>
-                    <td className="text-muted" title={stamp(r.at)}>{since(r.at, r.time)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
-        </Card>
-
-        <Card>
-          {/* min-h: as tall as 최근 실행's header, which has a button */}
-          <CardHeader title="알림" className="min-h-[57px]">
-            {data.alertsMore > 0 && <Chip>+{data.alertsMore}</Chip>}
-          </CardHeader>
-          {data.alerts.length ? (
-            data.alerts.map((a) => {
-              const open = () => (a.run ? openLog(a.run) : a.to && nav(a.to));
-              return (
-                <ListItem
-                  key={`${a.kind}-${a.run ?? a.title}`}
-                  icon={ALERT_ICON[a.kind]}
-                  title={
-                    <button type="button" className="text-left hover:underline" onClick={open}>
-                      {a.title}
-                    </button>
-                  }
-                  sub={a.sub}
-                >
-                  {a.kind === "approval" && a.run && can("approve") ? (
-                    <ApprovalButtons no={a.run} />
-                  ) : a.run ? (
-                    <Button size="sm" variant="ghost" onClick={open}>
-                      로그
-                    </Button>
-                  ) : (
-                    <Button size="sm" variant="ghost" onClick={open}>
-                      확인
-                    </Button>
-                  )}
-                </ListItem>
-              );
-            })
-          ) : (
-            <p className="m-0 px-4 py-6 text-center text-muted">
-              <Dot tone="ok">확인할 것이 없어요</Dot>
-            </p>
-          )}
-        </Card>
-      </div>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      </Card>
     </>
+  );
+}
+
+function Stat({ label, value, tone, onClick }: { label: string; value: number | string; tone: "ok" | "bad" | "warn" | "accent" | "neutral"; onClick: () => void }) {
+  const color = { ok: "text-ok", bad: "text-bad", warn: "text-warn", accent: "text-accent", neutral: "text-fg" }[tone];
+  return (
+    <button type="button" onClick={onClick} className="flex flex-col items-start gap-0.5 px-6 py-3.5 bg-surface/70 hover:bg-surface text-left transition-colors">
+      <span className="text-[12px] text-muted">{label}</span>
+      <span className={cx("text-[22px] font-extrabold tabular-nums tracking-[-0.02em] leading-none", color)}>{value}</span>
+    </button>
+  );
+}
+
+/** Each job on one line: state, the version running now, when, and 이전 배포 · 배포하기 · ⋮ on the right. */
+function JobStateTable({ jobs }: { jobs: Job[] }) {
+  const { menuItems, runButton, rollbackButton } = useJobActions();
+  const nav = useNavigate();
+  return (
+    <TableWrap>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>작업</th>
+            <th className="w-[110px]">상태</th>
+            <th>지금 버전</th>
+            <th className="w-[110px]">마지막 배포</th>
+            <th className="w-[1%]" />
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((j) => {
+            const href = `/jobs/${encodeURIComponent(j.id)}`;
+            const newer = j.latestTag && j.latestTag !== j.tagNow;
+            const items = menuItems(j, { withRollback: false });
+            return (
+              <tr key={j.id} className="click" onClick={() => nav(href)}>
+                <td>
+                  <Link to={href} className="font-semibold text-fg hover:underline" onClick={(e) => e.stopPropagation()}>
+                    {j.name}
+                  </Link>
+                  <span className="block text-[12px] text-faint truncate max-w-[360px]" title={`${shortImage(j) ?? j.playbook.path} → ${j.targetLabel}`}>
+                    {j.targetLabel} · 서버 {j.targetHosts.length}대{j.protected ? " · 승인 필요" : ""}
+                    {j.hook ? " · 자동 배포" : ""}
+                  </span>
+                </td>
+                <td>
+                  <DeployState status={j.last.status} />
+                </td>
+                <td>
+                  <span className="font-mono text-[12.5px]">{j.image ? j.tagNow || "-" : <span className="text-faint font-sans">이미지 없음</span>}</span>
+                  {newer && (
+                    <span className="ml-2" title="레지스트리에 더 새 버전이 있어요">
+                      <Chip tone="accent">
+                        새 버전 <span className="font-mono">{j.latestTag}</span>
+                      </Chip>
+                    </span>
+                  )}
+                  {(j.build || (j.extraImages ?? []).some((x) => x.build)) && (
+                    <span className="flex flex-wrap gap-1 mt-1">
+                      <BuildBadge build={j.build} />
+                      {(j.extraImages ?? []).map((x) => (x.build ? <BuildBadge key={x.var || x.ref} build={x.build} /> : null))}
+                    </span>
+                  )}
+                </td>
+                <td className="text-muted text-[12.5px]" title={stamp(j.last.at)}>
+                  {j.last.status === "warn" ? "-" : since(j.last.at, j.last.time)}
+                </td>
+                <td className="!text-right whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                    {rollbackButton(j)}
+                    {runButton(j)}
+                    {items.length > 0 && <MoreMenu label={`${j.name} 메뉴`} items={items} />}
+                  </span>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </TableWrap>
   );
 }

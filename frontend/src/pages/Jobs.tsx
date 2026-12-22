@@ -27,7 +27,7 @@ function useJobs() {
 }
 
 /** 실행 and the ⋮ menu of a job, shared by the list and the job page. */
-function useJobActions(afterDelete?: () => void) {
+export function useJobActions(afterDelete?: () => void) {
   const { openModal, can, withSudo, refresh, toast } = useApp();
   const { confirm, rollbackNow } = useRun();
   const nav = useNavigate();
@@ -211,23 +211,19 @@ function BuildRepoLines({ job }: { job: Job }) {
   );
 }
 
-/** 권한 column: both switches always shown, colored when on and faded when off, so rows line up. */
+/** 설정 column: only the switches that are on (an off switch is the default and says nothing), plus 확인 필요. */
 function JobFlags({ job: j }: { job: Job }) {
   const flags: { on: boolean; tone: "warn" | "accent"; icon: IconName; label: string; title: string }[] = [
-    { on: j.protected, tone: "warn", icon: "lock", label: "승인 필요", title: j.protected ? "Owner·Admin이 아니면 승인을 받아야 배포돼요" : "승인 없이 배포돼요" },
-    {
-      on: j.hook,
-      tone: "accent",
-      icon: "refresh",
-      label: "자동 배포",
-      title: !j.hook ? "자동 배포 꺼짐 · 직접 실행만" : autoDeployText(j),
-    },
+    { on: j.protected, tone: "warn", icon: "lock", label: "승인 필요", title: "Owner·Admin이 아니면 승인을 받아야 배포돼요" },
+    { on: j.hook, tone: "accent", icon: "refresh", label: "자동 배포", title: autoDeployText(j) },
   ];
+  const on = flags.filter((f) => f.on);
+  if (!on.length && !needsCheck(j)) return <span className="text-faint text-[12px]" title="승인 없이, 직접 실행할 때만 배포돼요">직접 배포</span>;
   return (
-    <span className="inline-flex flex-col items-center gap-1">
-      {flags.map((f) => (
-        <span key={f.label} title={f.title} aria-label={`${f.label} ${f.on ? "켜짐" : "꺼짐"}`}>
-          <Chip tone={f.on ? f.tone : "neutral"} icon={f.icon} className={f.on ? undefined : "opacity-40"}>
+    <span className="inline-flex flex-wrap gap-1">
+      {on.map((f) => (
+        <span key={f.label} title={f.title}>
+          <Chip tone={f.tone} icon={f.icon}>
             {f.label}
           </Chip>
         </span>
@@ -273,7 +269,7 @@ function HostLines({ hosts }: { hosts: Job["targetHosts"] }) {
   );
 }
 
-function DeployState({ status }: { status: Job["last"]["status"] }) {
+export function DeployState({ status }: { status: Job["last"]["status"] }) {
   return status === "warn" ? <span className="text-faint text-[12.5px]">배포 전</span> : <StatusPill status={status} />;
 }
 
@@ -349,7 +345,7 @@ export function AddJobModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-type JobSort = "deployed" | "created" | "name";
+type JobSort = "problems" | "deployed" | "created" | "name";
 type JobLayout = "table" | "cards";
 
 /** A per-browser preference (view, sort); falls back when storage is unavailable. */
@@ -379,7 +375,7 @@ export function Jobs() {
   const { menuItems, runButton, rollbackButton } = useJobActions();
   const nav = useNavigate();
   const [q, setQ] = useState("");
-  const [sort, setSort] = useStored<JobSort>("wharfline-jobs-sort", "deployed", ["deployed", "created", "name"]);
+  const [sort, setSort] = useStored<JobSort>("wharfline-jobs-sort", "problems", ["problems", "deployed", "created", "name"]);
   const [layout, setLayout] = useStored<JobLayout>("wharfline-jobs-layout", "table", ["table", "cards"]);
   if (!data) return <Loading />;
 
@@ -400,8 +396,11 @@ export function Jobs() {
     const ago = t === "방금" ? 0 : t.includes("분") ? n * 60 : t.includes("시간") ? n * 3600 : t === "어제" ? 86400 : t.includes("일") ? n * 86400 : null;
     return ago === null ? 0 : Date.now() / 1000 - ago;
   };
+  const rank: Record<Job["last"]["status"], number> = { bad: 0, rejected: 0, approval: 1, run: 2, queued: 2, warn: 3, cancel: 4, ok: 5 };
   const rows = [...found].sort((a, b) =>
-    sort === "name"
+    sort === "problems"
+      ? rank[a.last.status] - rank[b.last.status] || deployedAt(b) - deployedAt(a)
+      : sort === "name"
       ? a.name.localeCompare(b.name, "ko")
       : sort === "created"
         ? (order.get(b.id) ?? 0) - (order.get(a.id) ?? 0)
@@ -423,7 +422,7 @@ export function Jobs() {
       <PageHeader title="배포 작업" desc="무엇을, 어디에, 어떻게 배포할지 묶은 단위예요.">
         {can("job_create") && (
           <>
-            <Button icon="wand" onClick={() => nav("/jobs/new?guide=1")}>
+            <Button variant="ghost" icon="wand" onClick={() => nav("/jobs/new?guide=1")}>
               배포를 도와드릴까요?
             </Button>
             <Button variant="primary" icon="plus" onClick={() => openModal((c) => <AddJobModal onClose={c} />)}>
@@ -439,6 +438,7 @@ export function Jobs() {
         </div>
         <span className="flex-1" />
         <Select aria-label="정렬" className="w-[140px]" value={sort} onChange={(e) => setSort(e.target.value as JobSort)}>
+          <option value="problems">문제 먼저</option>
           <option value="deployed">마지막 실행순</option>
           <option value="created">최근 생성순</option>
           <option value="name">이름순</option>
@@ -495,20 +495,21 @@ export function Jobs() {
       ) : (
         <Card>
           <TableWrap>
-            <table className="tbl center">
+            <table className="tbl">
               <thead>
                 <tr>
                   <th className="w-[30%]">작업</th>
-                  <th>권한</th>
                   <th>상태</th>
+                  <th>지금 버전</th>
                   <th>마지막 실행</th>
-                  <th>실행</th>
+                  <th>설정</th>
+                  <th className="w-[1%]" />
                 </tr>
               </thead>
               <tbody>
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="!text-center text-muted py-10">
+                    <td colSpan={6} className="!text-center text-muted py-10">
                       {empty}
                     </td>
                   </tr>
@@ -523,16 +524,26 @@ export function Jobs() {
                       <JobLinks job={j} className="mt-1" />
                     </td>
                     <td>
-                      <JobFlags job={j} />
-                    </td>
-                    <td>
                       <DeployState status={j.last.status} />
                       <BuildLine job={j} />
                     </td>
                     <td>
+                      <span className="font-mono text-[12.5px]">{j.image ? j.tagNow || "-" : <span className="text-faint font-sans">-</span>}</span>
+                      {j.latestTag && j.latestTag !== j.tagNow && (
+                        <span className="ml-1.5" title="레지스트리에 더 새 버전이 있어요">
+                          <Chip tone="accent">
+                            새 버전 <span className="font-mono">{j.latestTag}</span>
+                          </Chip>
+                        </span>
+                      )}
+                    </td>
+                    <td>
                       <span className="text-muted text-[12px] tabular-nums">{when(j)}</span>
                     </td>
-                    <td className="!text-right">{actions(j)}</td>
+                    <td>
+                      <JobFlags job={j} />
+                    </td>
+                    <td className="!text-right whitespace-nowrap">{actions(j)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -551,7 +562,7 @@ export function JobDetail() {
   const nav = useNavigate();
   const { openModal, can, session } = useApp();
   const { openLog } = useRun();
-  const { menuItems, runButton, edit } = useJobActions(() => nav("/jobs"));
+  const { menuItems, runButton, rollbackButton, edit } = useJobActions(() => nav("/jobs"));
   const job = data?.find((j) => j.id === id);
   const running = job?.last.status === "run";
   const { data: runs } = useApi<Run[]>("/runs", running ? 3000 : 0);
@@ -568,7 +579,7 @@ export function JobDetail() {
   }
   const j = job;
   const mine = (runs ?? []).filter((r) => r.jobId === j.id);
-  const more = menuItems(j, { withEdit: false, withRuns: false });
+  const more = menuItems(j, { withEdit: false, withRuns: false, withRollback: false });
   return (
     <>
       <BackLink />
@@ -580,6 +591,17 @@ export function JobDetail() {
               <Chip tone="warn" icon="lock">
                 승인 필요
               </Chip>
+            )}
+          </span>
+        }
+        desc={
+          <span className="inline-flex items-center gap-2 flex-wrap">
+            <DeployState status={j.last.status} />
+            {j.last.status !== "warn" && (
+              <span title={stamp(j.last.at)}>
+                {since(j.last.at, j.last.time)}
+                {j.tagNow ? ` · 지금 ${j.tagNow}` : ""}
+              </span>
             )}
           </span>
         }
@@ -597,6 +619,7 @@ export function JobDetail() {
             <span className="truncate">{l.name}</span>
           </a>
         ))}
+        {rollbackButton(j)}
         {runButton(j)}
         {j.canEdit && (
           <Button size="sm" icon="edit" onClick={() => edit(j)}>

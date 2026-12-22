@@ -908,6 +908,17 @@ export function Inventory() {
           </>
         )}
       </PageHeader>
+      {(() => {
+        const ssh = data.flatMap((i) => i.hosts).filter((h) => h.mode === "ssh").length;
+        const pending = data.flatMap((i) => i.hosts).filter((h) => h.mode === "pending").length;
+        if (!ssh && !pending) return null;
+        return (
+          <Banner tone="warn" icon="alert" title={`배포에서 빠지는 서버 ${ssh + pending}대`}>
+            {ssh > 0 && <>{ssh}대는 아직 SSH 방식이에요. 각 줄의 <b className="text-fg">에이전트로 전환</b>을 누르면 다음 배포부터 들어가요. </>}
+            {pending > 0 && <>{pending}대는 에이전트 등록을 기다리고 있어요 (서버에서 설치 명령을 실행했는지 확인해 주세요).</>}
+          </Banner>
+        );
+      })()}
       {data.map((inv) => {
         const sharedWith = data.filter((o) => o.id !== inv.id && o.key === inv.key).map((o) => o.name);
         return (
@@ -1034,7 +1045,7 @@ export function Inventory() {
                       <td className="text-right">
                         <div className="inline-flex items-center gap-1.5">
                           {h.mode === "ssh" && manage && (
-                            <Button size="sm" variant="primary" onClick={() => openModal((c) => <ConvertHostModal inventory={inv} ix={ix} onClose={c} />)}>
+                            <Button size="sm" onClick={() => openModal((c) => <ConvertHostModal inventory={inv} ix={ix} onClose={c} />)}>
                               에이전트로 전환
                             </Button>
                           )}
