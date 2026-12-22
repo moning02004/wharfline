@@ -46,8 +46,15 @@
           no_log: true
           changed_when: false
 
+        # 받는 동안 같은 서버의 다른 배포가 docker image prune 으로 받다 만 층을 지우지 않게 잠금을 함께 잡아요.
         - name: Pull {{ image_ref }}
-          ansible.builtin.command: docker pull {{ image_ref | quote }}
+          ansible.builtin.shell: |
+            L=/tmp/wharfline-docker.lock
+            if command -v flock >/dev/null 2>&1; then
+              [ -e "$L" ] || (umask 0; : >> "$L") 2>/dev/null || true
+              if [ -r "$L" ]; then exec 9<"$L"; flock -w 300 -s 9 || true; fi
+            fi
+            exec docker pull {{ image_ref | quote }}
           environment: "{{ {'DOCKER_CONFIG': docker_dir.path} if docker_dir.path is defined else {} }}"
           register: pull
           changed_when: "'Downloaded newer image' in pull.stdout"

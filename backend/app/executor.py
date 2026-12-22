@@ -577,6 +577,39 @@ def docker_dir_cleanup(d: str, hosts: list[str]) -> str:
             f"rm -rf {d}")
 
 
+# Runs of different jobs share a server's docker. A `docker image prune` while another run's pull is still unpacking
+# a layer deletes the half-unpacked layer, and that pull fails (failed to extract layer … lchown … no such file).
+# So a step that uses docker holds a lock on the server: steps that prune take it alone, every other docker step
+# shares it. One lock file for all accounts, in the host's /tmp (the agent runs commands in the host's namespaces).
+DOCKER_LOCK = "/tmp/wharfline-docker.lock"
+DOCKER_LOCK_WAIT = 300
+PRUNES = re.compile(r"\bdocker\b[^\n]*\bprune\b")
+
+
+def docker_lock(run: str) -> str:
+    """Shell lines that take the server's docker lock for the rest of the step, or "" for a step without docker.
+    Without flock, or when the lock file can't be read, the step runs unlocked; after DOCKER_LOCK_WAIT seconds
+    of waiting it runs anyway."""
+    if not re.search(r"\bdocker\b", run):
+        return ""
+    alone = bool(PRUNES.search(run))
+    mode = "-x" if alone else "-s"
+    wait = ("다른 배포가 docker 이미지를 받고 있어서, 끝나면 정리할게요…" if alone
+            else "다른 배포가 docker 이미지를 정리하고 있어서, 끝나면 이어 갈게요…")
+    return (f"L={DOCKER_LOCK}\n"
+            'if command -v flock >/dev/null 2>&1; then\n'
+            '  [ -e "$L" ] || (umask 0; : >> "$L") 2>/dev/null || true\n'
+            '  if [ -r "$L" ]; then\n'
+            '    exec 9<"$L"\n'
+            f'    if ! flock -n {mode} 9; then\n'
+            f'      echo "{wait}"\n'
+            f'      flock -w {DOCKER_LOCK_WAIT} {mode} 9 || echo "{DOCKER_LOCK_WAIT // 60}분을 기다려도 안 끝나서 그냥 진행해요."\n'
+            '    fi\n'
+            '  fi\n'
+            'fi\n'
+            "unset L\n")
+
+
 # ---------- the run ----------
 
 class Out:
@@ -1356,7 +1389,8 @@ async def _run_script(plan: Plan, out: Out) -> bool:
             header(st["name"], st["name"])
             for cmd in [c for c in st["run"].splitlines() if c.strip()][:6]:
                 out.line("", f"$ {cmd}")
-            body = (f"export DOCKER_CONFIG={docker}\n" if docker else "") + script_text(plan.variables, st["run"])
+            body = ((f"export DOCKER_CONFIG={docker}\n" if docker else "") + docker_lock(st["run"])
+                    + script_text(plan.variables, st["run"]))
 
             async def step(t, conn, body=body):
                 rc = await conn.run(out, SHELL, stdin=body)
