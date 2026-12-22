@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useApi, useApp } from "../lib/app";
-import type { Dashboard as D, DashboardAlert, Inventory, Job } from "../lib/types";
+import type { Dashboard as D, DashboardAlert, Host, Inventory, Job } from "../lib/types";
+import { TargetCell, countDeployable, hostState, type HostTone } from "../components/Targets";
 import { Icon, type IconName } from "../components/Icon";
 import { since, stamp } from "../lib/time";
 import { ApprovalButtons, shortImage, useRun } from "../modals/RunModals";
@@ -35,52 +36,71 @@ const JOB_RANK: Record<Job["last"]["status"], number> = { bad: 0, rejected: 0, a
 export default function Dashboard() {
   const { data } = useApi<D>("/dashboard");
   const { can, canSee, openModal } = useApp();
-  // Servers without an agent are skipped by every deploy: worth a line here, not only on the inventory page.
+  // Every server, to count the ones a deploy reaches (only when this member may see the inventory).
   const { data: inventories } = useApi<Inventory[]>(canSee("inventory") ? "/inventory" : null);
   const { openLog } = useRun();
   const nav = useNavigate();
   if (!data) return <Loading />;
 
   const jobs = [...data.jobs].sort((a, b) => JOB_RANK[a.last.status] - JOB_RANK[b.last.status]);
+
+  // Servers, counted one way everywhere: can a deploy reach it (hostState). All servers when the inventory menu is
+  // visible, else the servers this member's jobs deploy to.
+  const servers: (Host & { inv: string })[] = inventories
+    ? inventories.flatMap((i) => i.hosts.map((h) => ({ ...h, inv: i.name })))
+    : [...new Map(data.jobs.flatMap((j) => j.targetHosts.map((h) => [`${j.inventory}/${h.name}`, { ...h, inv: j.inventory }] as const))).values()];
+  const deployable = countDeployable(servers);
+  // Server alerts from the same rule, one per reason, so they add up to the servers the count leaves out.
+  // They replace the API's host-key and 응답 없음 lines, which judge without the agent.
+  const byReason = new Map<string, { tone: HostTone; detail: string; hosts: (Host & { inv: string })[] }>();
+  for (const h of servers) {
+    const st = hostState(h);
+    if (st.ok) continue;
+    const g = byReason.get(st.label) ?? { tone: st.tone, detail: st.detail, hosts: [] };
+    g.hosts.push(h);
+    byReason.set(st.label, g);
+  }
+  const serverAlerts: DashboardAlert[] = [...byReason].map(([label, g]) => ({
+    kind: label === "호스트 키 확인 필요" ? "hostKey" : "offline",
+    tone: g.tone === "bad" ? "bad" : "warn",
+    title: g.hosts.length === 1 ? `${g.hosts[0].name} · ${label}` : `${label} 서버 ${g.hosts.length}대`,
+    sub:
+      (g.hosts.length === 1
+        ? `${g.hosts[0].inv} · ${g.hosts[0].ip}`
+        : `${g.hosts.slice(0, 4).map((h) => h.name).join(", ")}${g.hosts.length > 4 ? ` 외 ${g.hosts.length - 4}대` : ""}`) + ` · ${g.detail}`,
+    to: "/inventory",
+  }));
+  const apiAlerts = data.alerts.filter((a) => !(a.kind === "hostKey" || a.kind === "offline"));
   // A job whose last deploy failed is a problem even when the server's alert list left it out (it only looks back a few days).
-  const failedAlerts = new Set(data.alerts.filter((a) => a.kind === "failed").map((a) => a.title));
+  const failedAlerts = new Set(apiAlerts.filter((a) => a.kind === "failed").map((a) => a.title));
   const alerts: DashboardAlert[] = [
-    ...data.alerts.filter((a) => a.tone === "bad"),
+    ...serverAlerts.filter((a) => a.tone === "bad"),
+    ...apiAlerts.filter((a) => a.tone === "bad"),
     ...jobs
       .filter((j) => j.last.status === "bad" && !failedAlerts.has(`${j.name} 배포 실패`))
       .map((j) => ({
         kind: "failed" as const,
         tone: "bad" as const,
         title: `${j.name} 배포 실패`,
-        sub: [j.tagNow, j.last.status === "bad" ? `${since(j.last.at, j.last.time)} 마지막 배포` : ""].filter(Boolean).join(" · "),
+        sub: [j.tagNow, `${since(j.last.at, j.last.time)} 마지막 배포`].filter(Boolean).join(" · "),
         to: `/jobs/${encodeURIComponent(j.id)}`,
       })),
-    ...data.alerts.filter((a) => a.tone !== "bad"),
+    ...apiAlerts.filter((a) => a.tone === "warn"),
+    ...serverAlerts.filter((a) => a.tone === "warn"),
+    ...apiAlerts.filter((a) => a.tone === "neutral"),
   ];
-  const noAgent = (inventories ?? []).flatMap((i) => i.hosts).filter((h) => h.mode !== "agent");
-  if (noAgent.length) {
-    const firstNeutral = alerts.findIndex((a) => a.tone === "neutral");
-    alerts.splice(firstNeutral < 0 ? alerts.length : firstNeutral, 0, {
-      kind: "offline",
-      tone: "warn",
-      title: `에이전트 없는 서버 ${noAgent.length}대`,
-      sub: `${noAgent.slice(0, 4).map((h) => h.name).join(", ")}${noAgent.length > 4 ? " 외" : ""} · 배포에서 빠져요`,
-      to: "/inventory",
-    });
-  }
   const bad = alerts.filter((a) => a.tone === "bad").length;
   const warn = alerts.filter((a) => a.tone === "warn").length;
   const jobsBad = jobs.filter((j) => j.last.status === "bad" || j.last.status === "rejected").length;
   const jobsMoving = jobs.filter((j) => ["run", "queued", "approval"].includes(j.last.status)).length;
   const jobsOk = jobs.filter((j) => j.last.status === "ok").length;
-  const { hostsOnline, hostsTotal } = data.stats;
 
   const health =
     bad > 0
       ? { tone: "bad" as const, icon: "alert" as IconName, title: `문제 ${bad}건`, text: "지금 손봐야 할 것이 있어요. 아래 목록부터 확인하세요." }
       : warn > 0
         ? { tone: "warn" as const, icon: "alert" as IconName, title: `확인할 것 ${warn}건`, text: "급한 문제는 없지만 살펴볼 것이 있어요." }
-        : { tone: "ok" as const, icon: "check" as IconName, title: "모두 정상이에요", text: "실패한 배포나 응답 없는 서버가 없어요." };
+        : { tone: "ok" as const, icon: "check" as IconName, title: "모두 정상이에요", text: "실패한 배포나 배포에서 빠지는 서버가 없어요." };
 
   return (
     <>
@@ -118,10 +138,11 @@ export default function Dashboard() {
           <Stat label="진행·승인 대기" value={jobsMoving} tone={jobsMoving ? "accent" : "neutral"} onClick={() => nav("/runs")} />
           <Stat label="정상 작업" value={`${jobsOk}/${jobs.length}`} tone="ok" onClick={() => nav("/jobs")} />
           <Stat
-            label="응답하는 서버"
-            value={`${hostsOnline}/${hostsTotal}`}
-            tone={hostsOnline < hostsTotal ? "warn" : "ok"}
-            onClick={() => nav("/inventory")}
+            label="배포 가능한 서버"
+            hint="에이전트가 연결돼 있고, 호스트 키가 맞고, 응답하는 서버예요. 이 셋 중 하나라도 아니면 배포에서 빠져요."
+            value={`${deployable.ok}/${deployable.total}`}
+            tone={deployable.ok === deployable.total ? "ok" : deployable.ok === 0 ? "bad" : "warn"}
+            onClick={() => nav(canSee("inventory") ? "/inventory" : "/jobs")}
           />
         </div>
       </section>
@@ -211,10 +232,10 @@ export default function Dashboard() {
   );
 }
 
-function Stat({ label, value, tone, onClick }: { label: string; value: number | string; tone: "ok" | "bad" | "warn" | "accent" | "neutral"; onClick: () => void }) {
+function Stat({ label, hint, value, tone, onClick }: { label: string; hint?: string; value: number | string; tone: "ok" | "bad" | "warn" | "accent" | "neutral"; onClick: () => void }) {
   const color = { ok: "text-ok", bad: "text-bad", warn: "text-warn", accent: "text-accent", neutral: "text-fg" }[tone];
   return (
-    <button type="button" onClick={onClick} className="flex flex-col items-start gap-0.5 px-6 py-3.5 bg-surface/70 hover:bg-surface text-left transition-colors">
+    <button type="button" onClick={onClick} title={hint} className="flex flex-col items-start gap-0.5 px-6 py-3.5 bg-surface/70 hover:bg-surface text-left transition-colors">
       <span className="text-[12px] text-muted">{label}</span>
       <span className={cx("text-[22px] font-extrabold tabular-nums tracking-[-0.02em] leading-none", color)}>{value}</span>
     </button>
@@ -231,7 +252,8 @@ function JobStateTable({ jobs }: { jobs: Job[] }) {
         <thead>
           <tr>
             <th>작업</th>
-            <th className="w-[110px]">상태</th>
+            <th>대상</th>
+            <th className="w-[100px]">상태</th>
             <th>지금 버전</th>
             <th className="w-[110px]">마지막 배포</th>
             <th className="w-[1%]" />
@@ -248,10 +270,12 @@ function JobStateTable({ jobs }: { jobs: Job[] }) {
                   <Link to={href} className="font-semibold text-fg hover:underline" onClick={(e) => e.stopPropagation()}>
                     {j.name}
                   </Link>
-                  <span className="block text-[12px] text-faint truncate max-w-[360px]" title={`${shortImage(j) ?? j.playbook.path} → ${j.targetLabel}`}>
-                    {j.targetLabel} · 서버 {j.targetHosts.length}대{j.protected ? " · 승인 필요" : ""}
-                    {j.hook ? " · 자동 배포" : ""}
+                  <span className="block text-[12px] text-faint truncate max-w-[300px]" title={shortImage(j) ?? j.playbook.path}>
+                    {[shortImage(j) ?? j.playbook.path, j.protected && "승인 필요", j.hook && "자동 배포"].filter(Boolean).join(" · ")}
                   </span>
+                </td>
+                <td>
+                  <TargetCell job={j} />
                 </td>
                 <td>
                   <DeployState status={j.last.status} />

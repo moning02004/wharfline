@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { hostState } from "../components/Targets";
 import { ApiError, api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import type { Build, Job, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
@@ -516,6 +517,9 @@ function ConfirmRun({
         <section className="flex flex-col gap-2">
           <h4 className="m-0 text-[12px] font-semibold text-muted">
             배포 대상 <span className="font-medium">· {job.inventory} · {ready.length}대</span>
+            {ready.some((h) => !hostState(h).ok) && (
+              <span className="font-medium text-warn"> · 배포 가능 {ready.filter((h) => hostState(h).ok).length}대</span>
+            )}
           </h4>
           {/* Servers by group, each a small "name ip" tile that wraps; a long list scrolls inside the box. */}
           <div className="rounded-xl border border-line px-3.5 py-3 overflow-y-auto scroll-soft max-h-[232px] flex flex-col gap-3">
@@ -526,19 +530,23 @@ function ConfirmRun({
                   <span className="flex flex-wrap gap-1.5">
                     {hosts
                       .filter((h) => h.group === g)
-                      .map((h) => (
-                        <span
-                          key={h.name}
-                          title={h.skip ? `건너뜀: ${h.skip}` : undefined}
-                          className={cx(
-                            "inline-flex items-baseline gap-1.5 rounded-md border px-2 py-1 text-[12.5px] leading-none whitespace-nowrap",
-                            h.skip ? "border-dashed border-line-strong text-muted" : "border-line bg-surface-2",
-                          )}
-                        >
-                          <span className={cx(h.skip && "line-through")}>{h.name}</span>
-                          <span className="font-mono text-[11.5px] text-muted">{h.ip}</span>
-                        </span>
-                      ))}
+                      .map((h) => {
+                        const st = hostState(h);
+                        return (
+                          <span
+                            key={h.name}
+                            title={h.skip ? `건너뜀: ${h.skip}` : `${st.label}${st.ok ? "" : ` · ${st.detail}`}`}
+                            className={cx(
+                              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[12.5px] leading-none whitespace-nowrap",
+                              h.skip ? "border-dashed border-line-strong text-muted" : "border-line bg-surface-2",
+                            )}
+                          >
+                            <span className="dot" style={{ ["--dot" as string]: `var(--${st.tone})` }} />
+                            <span className={cx(h.skip && "line-through")}>{h.name}</span>
+                            <span className="font-mono text-[11.5px] text-muted">{h.ip}</span>
+                          </span>
+                        );
+                      })}
                   </span>
                 </div>
               ))
@@ -548,6 +556,16 @@ function ConfirmRun({
           </div>
           {hosts.some((h) => h.skip) && (
             <span className="text-[12px] text-warn">건너뜀: {hosts.filter((h) => h.skip).map((h) => `${h.name} (${h.skip})`).join(", ")}</span>
+          )}
+          {/* Servers the API still counts, but whose agent is missing or not connected: the run will leave them out too. */}
+          {hosts.some((h) => !h.skip && !hostState(h).ok) && (
+            <span className="text-[12px] text-warn">
+              배포가 닿지 않을 수 있어요:{" "}
+              {hosts
+                .filter((h) => !h.skip && !hostState(h).ok)
+                .map((h) => `${h.name} (${hostState(h).label})`)
+                .join(", ")}
+            </span>
           )}
         </section>
         <div className="rounded-xl bg-surface-2 px-3.5 py-3">

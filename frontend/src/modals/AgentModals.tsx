@@ -43,7 +43,7 @@ export const agentOnline = (h: Host) => !!h.agent?.seen && Date.now() / 1000 - h
 
 export function AgentState({ h }: { h: Host }) {
   if (h.mode === "pending") return <Dot tone="warn">등록 대기</Dot>;
-  if (h.mode !== "agent") return <Dot tone="bad">SSH · 전환 필요</Dot>;
+  if (h.mode !== "agent") return <Dot tone="warn">에이전트 없음 · 전환 필요</Dot>;
   if (h.agent?.version === "simulated") return <Dot tone="ok">연결됨</Dot>;
   return agentOnline(h) ? (
     <Dot tone="ok">연결됨</Dot>

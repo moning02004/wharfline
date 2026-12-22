@@ -14,6 +14,7 @@ import { since, stamp } from "../lib/time";
 import { ConfirmDelete } from "./Resources";
 import { copyText } from "../modals/ResourceModals";
 import { claudeSetupPrompt } from "../lib/claudeSetup";
+import { HostTable, TargetCell, countDeployable } from "../components/Targets";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
 
 /** The job list, refreshed every few seconds while a CI build or a deploy is in progress. */
@@ -239,35 +240,6 @@ function JobFlags({ job: j }: { job: Job }) {
   );
 }
 
-/** One server per line (name and address); a long list shows the first few and 더보기 opens the rest. */
-function HostLines({ hosts }: { hosts: Job["targetHosts"] }) {
-  const [open, setOpen] = useState(false);
-  const FIRST = 3;
-  if (!hosts.length) return <span className="text-faint">-</span>;
-  const shown = open ? hosts : hosts.slice(0, FIRST);
-  return (
-    <span className="flex flex-col gap-1">
-      {shown.map((h) => (
-        <span key={`${h.name}-${h.ip}`} className="flex items-baseline gap-2 min-w-0">
-          <span className="font-mono text-[12.5px]">
-            {h.ip}
-            {h.port !== 22 ? `:${h.port}` : ""}
-          </span>
-          <span className="text-[12px] text-faint truncate">
-            {h.name !== h.ip ? `${h.name} · ` : ""}
-            {h.group}
-            {h.skip ? ` · ${h.skip}` : ""}
-          </span>
-        </span>
-      ))}
-      {hosts.length > FIRST && (
-        <button type="button" className="self-start text-[12.5px] text-muted hover:text-fg" onClick={() => setOpen(!open)}>
-          {open ? "접기" : `더보기 +${hosts.length - FIRST}`}
-        </button>
-      )}
-    </span>
-  );
-}
 
 export function DeployState({ status }: { status: Job["last"]["status"] }) {
   return status === "warn" ? <span className="text-faint text-[12.5px]">배포 전</span> : <StatusPill status={status} />;
@@ -472,9 +444,8 @@ export function Jobs() {
                     <span className="truncate">
                       <ImageCell job={j} />
                     </span>
-                    <span>
-                      {j.inventory} · {j.targets.length ? j.targets.join(", ") : "전체"} · {when(j)}
-                    </span>
+                    <TargetCell job={j} />
+                    <span>마지막 실행 {when(j)}</span>
                   </div>
                   {(j.protected || j.hook) && (
                     <span className="flex gap-1.5">
@@ -498,10 +469,10 @@ export function Jobs() {
             <table className="tbl">
               <thead>
                 <tr>
-                  <th className="w-[30%]">작업</th>
+                  <th className="w-[24%]">작업</th>
+                  <th className="min-w-[230px]">대상</th>
                   <th>상태</th>
                   <th>지금 버전</th>
-                  <th>마지막 실행</th>
                   <th>설정</th>
                   <th className="w-[1%]" />
                 </tr>
@@ -524,7 +495,11 @@ export function Jobs() {
                       <JobLinks job={j} className="mt-1" />
                     </td>
                     <td>
+                      <TargetCell job={j} max={2} />
+                    </td>
+                    <td>
                       <DeployState status={j.last.status} />
+                      <span className="block text-muted text-[12px] tabular-nums mt-0.5">{when(j)}</span>
                       <BuildLine job={j} />
                     </td>
                     <td>
@@ -536,9 +511,6 @@ export function Jobs() {
                           </Chip>
                         </span>
                       )}
-                    </td>
-                    <td>
-                      <span className="text-muted text-[12px] tabular-nums">{when(j)}</span>
                     </td>
                     <td>
                       <JobFlags job={j} />
@@ -643,9 +615,14 @@ export function JobDetail() {
                   <>
                     {j.inventory} <span className="text-faint mx-1">·</span>
                     <Chip mono>{j.targetLabel}</Chip>
+                    {j.targetHosts.length > 0 && (
+                      <span className="ml-2 text-[12px] text-muted" title="배포 가능한 서버 / 대상 서버">
+                        배포 가능 {countDeployable(j.targetHosts).ok}/{j.targetHosts.length}대
+                      </span>
+                    )}
                   </>,
                 ],
-                ["서버", <HostLines hosts={j.targetHosts} />, "!whitespace-normal"],
+                ["서버", <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
                 ...(j.servicePath ? ([["배포 폴더", <span className="font-mono text-[12.5px]">{j.servicePath}</span>]] as [string, React.ReactNode][]) : []),
                 ...(j.filesVer
                   ? ([
