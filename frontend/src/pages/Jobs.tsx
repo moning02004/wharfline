@@ -683,7 +683,7 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
-                ["안전장치", [j.protected && "운영 보호", j.rollback && "실패 시 되돌리기"].filter(Boolean).join(" · ") || "없음"],
+                ["안전장치", [j.protected && "운영 보호", j.rollback && "실패 시 되돌리기(준비 중)"].filter(Boolean).join(" · ") || "없음"],
                 [
                   "권한",
                   j.editors.groups.length || j.editors.members.length

@@ -308,7 +308,7 @@ function ConfirmRun({
       <Chip tone="ok">최신</Chip>
     ) : null;
 
-  const safety = [job.rollback && "실패 시 이전 버전으로 되돌리기"].filter(Boolean) as string[];
+  const safety = [job.rollback && "실패 시 되돌리기(준비 중)"].filter(Boolean) as string[];
   const cta = waitForBuild
     ? "빌드 끝나길 기다리는 중…"
     : needsApproval
