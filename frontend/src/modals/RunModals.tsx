@@ -168,7 +168,7 @@ function ConfirmRun({
   onRequested: () => void;
 }) {
   const { toast, can } = useApp();
-  // A Deployer can't start a protected job: the run waits for an Owner/Admin to approve it.
+  // An Operator or Deployer can't start a protected job: the run waits for an Owner/Admin to approve it.
   const needsApproval = job.protected && !can("run_protected");
   const hasImage = job.image !== null;
   const [tag, setTag] = useState(opt.tag ?? job.defaultTag ?? "latest");

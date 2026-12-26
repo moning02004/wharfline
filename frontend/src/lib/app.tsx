@@ -33,16 +33,17 @@ export const ROUTES = [
   { id: "notes", path: "/notes", label: "설계 노트", icon: "note", grp: "관리" },
 ] as const;
 export type RouteId = (typeof ROUTES)[number]["id"];
-export const ROLES: Role[] = ["Owner", "Admin", "Deployer", "Viewer"];
+export const ROLES: Role[] = ["Owner", "Admin", "Operator", "Deployer", "Viewer"];
 
 /** What each role may do. Mirrors the server's store.PERMS; the server is what enforces it. */
 const PERMS = {
-  run: ["Owner", "Admin", "Deployer"],
+  run: ["Owner", "Admin", "Operator", "Deployer"],
   run_protected: ["Owner", "Admin"],
-  job_create: ["Owner", "Admin", "Deployer"],
-  job_edit: ["Owner", "Admin", "Deployer"],
+  job_create: ["Owner", "Admin", "Operator", "Deployer"],
+  job_edit: ["Owner", "Admin", "Operator", "Deployer"],
   approve: ["Owner", "Admin"],
-  env: ["Owner", "Admin"],
+  env: ["Owner", "Admin"], // see values
+  env_write: ["Owner", "Admin", "Operator"], // change them without seeing
   resources: ["Owner", "Admin"],
   admin: ["Owner"],
 } satisfies Record<string, Role[]>;

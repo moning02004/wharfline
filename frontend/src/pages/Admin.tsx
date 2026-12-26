@@ -103,15 +103,17 @@ export function Activity() {
 
 /** Same as the server's role rules (docs/security-hardening.md, B). */
 const PERMS: [string, ...(0 | 1 | string)[]][] = [
-  ["보기(목록, 실행 기록, 로그)", 1, 1, 1, 1],
-  ["일반 작업 실행, 실행 취소", 1, 1, 1, 0],
-  ["운영 보호 작업 실행", 1, 1, "승인 요청", 0],
-  ["배포 작업 만들기", 1, 1, "운영 보호 켜짐·자동 배포 꺼짐", 0],
-  ["배포 작업 편집", 1, 1, "편집 권한이 있을 때만 · 운영 보호·자동 배포 제외", 0],
-  ["실행 승인/거절", 1, 1, 0, 0],
-  ["환경 변수 값 보기·바꾸기", 1, 1, 0, 0],
-  ["키·인벤토리·서버·레지스트리·이미지·Git 연동 설정", 1, 1, 0, 0],
-  ["멤버, 그룹, 보안 정책", 1, 0, 0, 0],
+  ["보기(목록, 실행 기록, 로그)", 1, 1, 1, 1, 1],
+  ["모든 배포 작업 보기", 1, 1, "권한 받은 작업만", "권한 받은 작업만", "권한 받은 작업만"],
+  ["일반 작업 실행, 실행 취소", 1, 1, 1, 1, 0],
+  ["운영 보호 작업 실행", 1, 1, "승인 요청", "승인 요청", 0],
+  ["배포 작업 만들기", 1, 1, "운영 보호 켜짐·자동 배포 꺼짐", "운영 보호 켜짐·자동 배포 꺼짐", 0],
+  ["배포 작업 편집", 1, 1, "권한 받은 작업만 · 운영 보호·자동 배포 제외", "권한 받은 작업만 · 운영 보호·자동 배포 제외", 0],
+  ["실행 승인/거절", 1, 1, 0, 0, 0],
+  ["환경 변수 바꾸기", 1, 1, "값은 못 봄 · 보이는 작업의 세트만", 0, 0],
+  ["환경 변수 값 보기", 1, 1, 0, 0, 0],
+  ["키·인벤토리·서버·레지스트리·이미지·Git 연동 설정", 1, 1, 0, 0, 0],
+  ["멤버, 그룹, 보안 정책", 1, 0, 0, 0, 0],
 ];
 
 interface GroupsData {
@@ -388,7 +390,8 @@ function MembersTab({ members, groups, canEdit }: { members: Member[]; groups: G
   const changeRole = async (u: Member, role: Role) => {
     try {
       await api.put(`/members/${encodeURIComponent(u.email)}/role`, { role });
-      toast(`${u.name}님의 역할을 ${role}(으)로 바꿨어요`);
+      const needsMenu = role === "Operator" && !groups.some((g) => u.groups.includes(g.id) && g.menus.includes("envs"));
+      toast(`${u.name}님의 역할을 ${role}(으)로 바꿨어요${needsMenu ? ". 환경 변수 메뉴는 그 메뉴가 있는 그룹에 넣어야 보여요" : ""}`);
       if (u.email === session?.me.email) setSession(await api.get<Session>("/auth/me"));
       refresh();
       reloadAccess();

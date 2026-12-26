@@ -3,9 +3,9 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { api, ApiError, errMsg, parseEnv } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { indentOnTab } from "../lib/indent";
-import type { BuildRepo, BundleFile, EnvSet, EnvValues, Group, Inventory, Job, Key, Member, Repo } from "../lib/types";
+import type { BuildRepo, BundleFile, EnvSet, Group, Inventory, Job, Key, Member, Repo } from "../lib/types";
 import { EnvSource, type EnvMode } from "../components/EnvSource";
-import { openEnvWorkspace } from "./EnvWorkspace";
+import { useEditEnv } from "./EnvPatchModal";
 import { GroupSelect } from "../components/GroupSelect";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead, YesNoModal } from "../components/Modal";
@@ -449,19 +449,19 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const [targets, setTargets] = useState<string[]>(job ? [...job.targets] : []);
   // A copy uses the same .env set (저장된 것 쓰기); pick another one or paste new values in the 환경 변수 step.
   const [envChoice, setEnvChoice] = useState<EnvChoice>(editing ? "keep" : copying && job.env ? "copy" : "none");
-  const [envMode, setEnvMode] = useState<EnvMode>(canEnv ? "paste" : "existing");
+  // Writing a .env here makes a new set, or replaces the job's whole set: that takes someone who may see it.
+  const canPaste = canEnv || (can("env_write") && !(editing && job?.env));
+  const [envMode, setEnvMode] = useState<EnvMode>(canPaste ? "paste" : "existing");
   const [envText, setEnvText] = useState("");
   const [envPick, setEnvPick] = useState(job?.env ?? "");
   // The current set's values, shown in place after the password re-check (edit only).
   // Shown as KEY=VALUE text; saving writes a new version of the set right away, apart from the job.
   const shownEnv = envs.find((x) => x.name === job?.env);
   // The set this job uses, in the .env editor; saving stores a new version for every job using it.
+  const editEnv = useEditEnv();
   const showEnv = () => {
     if (!shownEnv) return toast(`${job?.env} 세트를 찾지 못했어요`, "error");
-    withSudo("환경 변수 보기", async () => {
-      const r = await api.get<EnvValues>(`/envs/${shownEnv.id}/values?purpose=edit`);
-      openEnvWorkspace(shownEnv, r, { openModal, withSudo, toast, refresh });
-    }, { always: true });
+    editEnv(shownEnv, { always: true });
   };
   const [hook, setHook] = useState(job ? job.hook : false);
   const [hookRule, setHookRule] = useState(job?.hookRule ?? "v");
@@ -1076,7 +1076,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   // Arriving at the env step: put the variables the script uses but nobody set yet, ready to fill in.
   useEffect(() => {
     const later = step === "access" && source === "script"; // the .env field is on the 배포 page, before the script
-    if ((step !== "env" && !(step === "target" && scriptLike) && !later) || !canEnv || !neededVars.length) return;
+    if ((step !== "env" && !(step === "target" && scriptLike) && !later) || !canPaste || !neededVars.length) return;
     if (envChoice === "keep" || (envOn && envMode === "existing")) return; // a saved set: just show what it lacks
     const have = new Set(parseEnv(envText).map(([k]) => k));
     const missing = neededVars.filter((v) => !have.has(v));
@@ -1089,7 +1089,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
 
   /** Variables from an uploaded .env: added to the env step, names already there are skipped. */
   const mergeEnv = (vars: string[][]) => {
-    if (!vars.length || !canEnv) return;
+    if (!vars.length || !canPaste) return;
     const have = new Set(parseEnv(envOn && envMode === "paste" ? envText : "").map(([k]) => k));
     const add = vars.filter(([k]) => !have.has(k));
     setEnvChoice("on");
@@ -1774,9 +1774,9 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                 <div className="flex items-center gap-2 px-3.5 py-2.5">
                   <Icon name="file" className="size-4 flex-none text-faint" />
                   {job?.env ? <span className="font-mono truncate flex-1 min-w-0">{job.env}</span> : <span className="text-muted flex-1">없음</span>}
-                  {job?.env && canEnv && (
+                  {job?.env && (canEnv || shownEnv?.canEdit) && (
                     <Button size="sm" variant="ghost" icon="edit" onClick={showEnv}>
-                      편집기
+                      {canEnv ? "편집기" : "값 바꾸기"}
                     </Button>
                   )}
                 </div>
@@ -1792,7 +1792,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                   existing={envs.map((e) => e.name)}
                   picked={envPick}
                   setPicked={setEnvPick}
-                  existingOnly={!canEnv}
+                  existingOnly={!canPaste}
                 />
               </TipSpot>
             )}
@@ -1838,7 +1838,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                   비밀 변수 <span className="text-muted font-normal text-[12.5px]">선택</span>
                 </>
               }
-              hint={canEnv ? "암호화해 저장하고, 저장한 뒤에는 값을 다시 보여주지 않아요. 실행 기록에는 ••••로 보여요." : "비밀 변수는 환경 변수를 넣을 수 있는 사람만 넣거나 바꿀 수 있어요."}
+              hint={canEnv ? "암호화해 저장하고, 저장한 뒤에는 값을 다시 보여주지 않아요. 실행 기록에는 ••••로 보여요." : "비밀 변수는 Owner나 Admin만 넣거나 바꿀 수 있어요."}
               right={
                 secretVars !== null &&
                 (editing || copySecrets) &&

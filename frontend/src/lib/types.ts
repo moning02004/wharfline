@@ -1,7 +1,7 @@
 /** "approval": waiting for an Owner/Admin to approve a protected job; "rejected": they said no;
  *  "queued": waiting for the job's run ahead of it, or for a free slot (WHARFLINE_RUN_CAPACITY), then it starts by itself. */
 export type Status = "ok" | "bad" | "run" | "cancel" | "warn" | "approval" | "rejected" | "queued";
-export type Role = "Owner" | "Admin" | "Deployer" | "Viewer";
+export type Role = "Owner" | "Admin" | "Operator" | "Deployer" | "Viewer";
 
 export interface Me {
   name: string;
@@ -422,6 +422,8 @@ export interface EnvSet {
   updated: string;
   vars: { key: string }[]; // names only; values need /values with a recent sudo
   usedBy: string[];
+  /** Whether the viewer may change it (an Operator: only while no hidden job uses it) */
+  canEdit: boolean;
 }
 
 /** /envs/{id}/values: the variables, and the .env as written (comments and blank lines included). */

@@ -3,16 +3,16 @@ import { api } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import type { EnvSet, EnvValues } from "../lib/types";
 import { EnvHistoryModal, NewEnvModal } from "../modals/EnvModals";
-import { openEnvWorkspace } from "../modals/EnvWorkspace";
+import { useEditEnv } from "../modals/EnvPatchModal";
 import { copyText } from "../modals/ResourceModals";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Button, Byline, Card, Chip, Input, Loading, PageHeader, TableWrap, cx } from "../components/ui";
+import { Button, Byline, Card, Chip, Hint, Input, Loading, PageHeader, TableWrap, cx } from "../components/ui";
 
 export default function Envs() {
   const { data } = useApi<EnvSet[]>("/envs");
   const { openModal, can } = useApp();
-  const manage = can("env");
+  const manage = can("env_write");
   const [q, setQ] = useState("");
   if (!data) return <Loading />;
 
@@ -88,8 +88,8 @@ export default function Envs() {
  * and edit / history / copy. Revealed values live only here and go away when sudo ends.
  */
 function EnvSetModal({ env, onClose }: { env: EnvSet; onClose: () => void }) {
-  const { withSudo, openModal, toast, can, sudoActive, refresh } = useApp();
-  const manage = can("env");
+  const { withSudo, openModal, toast, can, sudoActive } = useApp();
+  const editEnv = useEditEnv();
   const [vals, setVals] = useState<[string, string][] | null>(null);
   const [text, setText] = useState<string | null>(null);
   useEffect(() => {
@@ -107,12 +107,7 @@ function EnvSetModal({ env, onClose }: { env: EnvSet; onClose: () => void }) {
           setVals(r.vars);
           setText(r.text);
         });
-  const edit = () =>
-    withSudo("환경 변수 수정", async () => {
-      const r = await api.get<EnvValues>(`/envs/${env.id}/values?purpose=edit`);
-      onClose();
-      openEnvWorkspace(env, r, { openModal, withSudo, toast, refresh });
-    });
+  const edit = () => editEnv(env, { before: onClose });
   const copy = () => {
     if (text === null) return;
     copyText(text, toast); // as written, comments included
@@ -126,7 +121,7 @@ function EnvSetModal({ env, onClose }: { env: EnvSet; onClose: () => void }) {
         <div className="rounded-xl border border-line overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-surface-2 border-b border-line">
             <span className="text-[12px] text-muted">변수</span>
-            {manage && (
+            {can("env") && (
               <span className="flex gap-1">
                 <Button size="sm" variant="ghost" icon={vals ? "lock" : "eye"} onClick={reveal}>
                   {vals ? "가리기" : "값 보기"}
@@ -163,6 +158,7 @@ function EnvSetModal({ env, onClose }: { env: EnvSet; onClose: () => void }) {
             <span className="text-[13px] text-faint">없음</span>
           )}
         </div>
+        {can("env_write") && !env.canEdit && <Hint>내가 볼 수 없는 작업도 함께 쓰는 세트라 고칠 수 없어요. Owner나 Admin에게 부탁해 주세요.</Hint>}
       </ModalBody>
       <ModalFoot between>
         <Button
@@ -176,9 +172,9 @@ function EnvSetModal({ env, onClose }: { env: EnvSet; onClose: () => void }) {
           기록
         </Button>
         <div className="flex gap-2">
-          {manage && (
+          {env.canEdit && (
             <Button icon="edit" onClick={edit}>
-              편집
+              {can("env") ? "편집" : "값 바꾸기"}
             </Button>
           )}
           <Button variant="primary" onClick={onClose}>

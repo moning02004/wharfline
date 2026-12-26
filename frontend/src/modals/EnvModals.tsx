@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { api } from "../lib/api";
+import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
-import type { EnvHistory, EnvSet, EnvValues } from "../lib/types";
+import type { EnvHistory, EnvSet } from "../lib/types";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
 import { Button, Chip, Hint } from "../components/ui";
-import { EnvWorkspaceModal, openEnvWorkspace } from "./EnvWorkspace";
+import { useEditEnv } from "./EnvPatchModal";
+import { EnvWorkspaceModal } from "./EnvWorkspace";
 
 /* ---------- new .env ---------- */
 
@@ -77,9 +78,11 @@ export function EnvHistoryModal({ env, onClose }: { env: EnvSet; onClose: () => 
                   {it.current ? (
                     <Chip tone="ok">사용 중</Chip>
                   ) : (
-                    <Button size="sm" variant={armed === it.ver ? "danger" : "default"} icon={armed === it.ver ? undefined : "undo"} onClick={() => restore(it.ver)}>
-                      {armed === it.ver ? "한 번 더 눌러 확인" : "되돌리기"}
-                    </Button>
+                    env.canEdit && (
+                      <Button size="sm" variant={armed === it.ver ? "danger" : "default"} icon={armed === it.ver ? undefined : "undo"} onClick={() => restore(it.ver)}>
+                        {armed === it.ver ? "한 번 더 눌러 확인" : "되돌리기"}
+                      </Button>
+                    )
                   )}
                 </div>
                 {d && openDiff[it.ver] && (
@@ -124,24 +127,25 @@ export function EnvHistoryModal({ env, onClose }: { env: EnvSet; onClose: () => 
 /* ---------- open a set by name (from deploy screens) ---------- */
 
 /**
- * An env set's name that opens it: after the password re-check, its values show in the editor to read or change.
- * Members who can't see values (not Owner/Admin) just get a short note.
+ * An env set's name that opens it, the way this member may change it (useEditEnv).
  */
 export function EnvLink({ name }: { name: string }) {
-  const { withSudo, openModal, toast, can, refresh } = useApp();
+  const { toast, can } = useApp();
+  const editEnv = useEditEnv();
   const open = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!can("env")) return toast("환경 변수 값은 Owner와 Admin만 볼 수 있어요");
-    withSudo("환경 변수 보기·수정", async () => {
-      const sets = await api.get<EnvSet[]>("/envs");
-      const env = sets.find((x) => x.name === name);
-      if (!env) return toast(`${name} 세트를 찾지 못했어요`, "error");
-      const r = await api.get<EnvValues>(`/envs/${env.id}/values?purpose=edit`);
-      openEnvWorkspace(env, r, { openModal, withSudo, toast, refresh });
-    }, { always: true });
+    if (!can("env_write")) return toast("환경 변수를 볼 권한이 없어요");
+    api
+      .get<EnvSet[]>("/envs")
+      .then((sets) => {
+        const env = sets.find((x) => x.name === name);
+        if (!env) return toast(`${name} 세트를 찾지 못했어요`, "error");
+        editEnv(env, { always: true });
+      })
+      .catch((err) => toast(errMsg(err)));
   };
   return (
-    <button type="button" onClick={open} className="link font-mono text-[12.5px]" title="비밀번호를 확인하고 값을 보거나 고쳐요">
+    <button type="button" onClick={open} className="link font-mono text-[12.5px]" title={can("env") ? "비밀번호를 확인하고 값을 보거나 고쳐요" : can("env_write") ? "새 값을 넣어 바꿔요" : undefined}>
       {name}
     </button>
   );
