@@ -38,6 +38,7 @@ class Rule:
     params: dict[str, Param] = field(default_factory=dict)
     kinds: tuple[str, ...] = ()  # events it answers
     sudo: bool = False  # turning it on needs a fresh password check
+    warning: str = ""  # what to agree to before turning it on
 
     @property
     def modes(self) -> tuple[str, ...]:
@@ -54,8 +55,17 @@ RULES: dict[str, Rule] = {r.key: r for r in (
           "approvalMinutes": Param("승인을 이만큼 기다리면", 60, 10, 1440, "분"), "missedMinutes": Param("새 이미지가 이만큼 배포되지 않으면", 10, 5, 240, "분")},
          ("deploy.slow", "deploy.stuck", "deploy.interrupted", "image.missed")),
     Rule("notify_ops", "notify", "알림이나 자동 대응에 문제가 생기면 알리기", "알림이 계속 전송되지 않거나 자동 대응이 실패하면, 되는 채널로 알려요.", "on",
-         "알림이 3번 연속 전송되지 않을 때",
-         {}, ("notify.failing",)),
+         "알림 전송이나 자동 대응이 실패했을 때",
+         {}, ("notify.failing", "deploy.rollback_failed", "hook.paused", "ops.paused", "ops.unknown")),
+    Rule("deploy_missed", "act", "놓친 새 이미지 배포하기", "자동 배포했어야 하는 이미지가 배포되지 않았으면 다시 넣어요. 태그마다 한 번만 해요.", "observe",
+         "자동 배포를 켠 작업에서 새 이미지를 놓쳤을 때", {}, ("image.missed",)),
+    Rule("retry_before_change", "act", "연결 문제로 실패하면 다시 시도", "서버를 바꾸기 전에 실패했을 때만, 1분 뒤와 5분 뒤에 다시 배포해요.", "observe",
+         "최대 {tries}번", {"tries": Param("다시 시도할 횟수", 2, 1, 3, "번")}, ("deploy.failed",), sudo=True),
+    Rule("rollback_on_failure", "act", "실패하면 이전 버전으로 되돌리기", "배포 단계에서 실패하면 마지막으로 성공한 버전을 다시 배포해요. 파일이나 .env가 바뀌었으면 승인을 받아요.", "observe",
+         "운영 보호 작업은 승인을 받아요", {"perDay": Param("작업마다 하루에", 2, 1, 5, "번까지")}, ("deploy.failed",), sudo=True,
+         warning="이미지 버전만 되돌려요. DB 변경은 되돌리지 못해요."),
+    Rule("pause_after_failures", "act", "연속 실패하면 자동 배포 멈추기", "같은 작업이 이어서 실패하면 자동 배포를 멈추고 알려요. 작업 화면에서 다시 켤 수 있어요.", "observe",
+         "{failures}번 연속 실패했을 때", {"failures": Param("연속 실패", 2, 2, 5, "번")}, ("deploy.failed",)),
 )}
 
 
@@ -72,7 +82,7 @@ class Setup:
 
     def view(self) -> dict[str, Any]:
         r = self.rule
-        return {"key": r.key, "group": r.group, "title": r.title, "desc": r.desc, "summary": r.summary.format(**self.params), "mode": self.mode, "modes": list(r.modes), "sudo": r.sudo,
+        return {"key": r.key, "group": r.group, "title": r.title, "desc": r.desc, "summary": r.summary.format(**self.params), "mode": self.mode, "modes": list(r.modes), "sudo": r.sudo, "warning": r.warning,
                 "params": [{"key": k, "label": p.label, "value": self.params[k], "default": p.default, "min": p.low, "max": p.high, "unit": p.unit}
                            for k, p in r.params.items()],
                 "updatedBy": self.updated_by, "updatedAt": self.updated_at}

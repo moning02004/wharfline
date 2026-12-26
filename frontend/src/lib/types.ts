@@ -176,6 +176,8 @@ export interface Job {
   protected: boolean;
   lock: boolean;
   rollback: boolean;
+  /** 자동 배포 held back by a rule (app/ops/hold.py); `hook` stays what the person chose. */
+  hookHold?: { paused?: { reason: string; at: number }; blocked?: string[] } | null;
   last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null };
   inventoryHostCount: number;
   targetLabel: string;

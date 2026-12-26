@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import autodeploy, buildrepos, githooks, notify, runner
 from .. import models as m
-from . import events, rules
+from . import events, hold, rules
 from .events import Found
 
 START_GRACE = 180.0  # after a start the agents need a moment to come back: nothing new is opened about them
@@ -110,7 +110,7 @@ def deploys_stuck(db: Session, look: Look) -> None:
         waited = look.now - r.started_at
         if r.status == "queued" and waited > p["queueMinutes"] * 60:
             title = f"{r.job} 배포가 시작되지 못하고 있어요"
-        elif r.status == "approval" and r.origin not in ("retry", "rollback") and p["approvalMinutes"] * 60 < waited < APPROVAL_FORGOTTEN:
+        elif r.status == "approval" and r.ops_action_id is None and p["approvalMinutes"] * 60 < waited < APPROVAL_FORGOTTEN:
             title = f"{r.job} 배포가 승인을 기다려요"
         else:
             continue
@@ -137,6 +137,8 @@ def images_missed(db: Session, look: Look) -> None:
             tags = db.scalars(select(m.ImageTag).where(m.ImageTag.image_ref == ref, m.ImageTag.pushed == githooks.PUSHED,
                                                               m.ImageTag.pushed_at > after).order_by(m.ImageTag.pushed_at.desc()).limit(20))
             for t in tags:  # the newest one this job should have
+                if githooks.tag_matches(job.hook_rule or "v", t.name) and hold.reason(job, [(ref, t.name)]):
+                    break  # held back on purpose; an older one must not go out instead
                 due, built = autodeploy.expected(db, job, ref, t.name)
                 if not due:
                     continue

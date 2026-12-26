@@ -4,7 +4,8 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -12,7 +13,7 @@ from .. import notify
 from .. import store as s
 from ..db import get_db
 from ..deps import require, require_login, viewer
-from ..ops import loop, rules
+from ..ops import events, loop, rules
 
 router = APIRouter(prefix="/api/ops", tags=["ops"], dependencies=[Depends(require_login)])
 
@@ -83,9 +84,20 @@ def overview(db: Session) -> dict:
                                     .group_by(m.OpsAction.rule_key, m.OpsAction.state)):
         counts.setdefault(key, {})[state] = n
     cfg = notify.config(db)
-    return {"rules": [{**rules.get(db, k).view(), "week": counts.get(k, {})} for k in rules.RULES],
+    views = [{**rules.get(db, k).view(), "week": counts.get(k, {})} for k in rules.RULES]
+    for v in views:
+        if v["key"] == "rollback_on_failure":  # shown before it is turned on
+            v["jobs"] = [{"name": n, "protected": p} for n, p in db.execute(select(m.Job.name, m.Job.protected).where(
+                m.Job.rollback.is_(True), (m.Job.image != "") | (func.jsonb_array_length(func.coalesce(m.Job.extra_images, cast([], JSONB))) > 0)).order_by(m.Job.ord))]
+    return {"rules": views,
             "paused": rules.pause_state(db), "forcedOff": rules.forced_off(),
             "channels": [ch for ch in notify.CHANNELS if cfg[ch]["on"]], "health": loop.LOOP.health()}
+
+
+@router.get("/modes")
+def modes(db: Session = Depends(get_db)):
+    """What the job pages say about 실패 시 되돌리기: is that rule on at all?"""
+    return {"rollback": rules.get(db, "rollback_on_failure").mode, "paused": bool(rules.pause_state(db))}
 
 
 @router.get("/rules", dependencies=[Depends(require("ops"))])
@@ -130,6 +142,8 @@ def resume(db: Session = Depends(get_db)):
     if rules.forced_off():
         raise HTTPException(409, "서버 설정(WHARFLINE_OPS_ACTIONS=0)으로 멈춰 있어서 화면에서는 켤 수 없어요.")
     rules.resume(db)
+    if e := events.active(db, "ops.paused:all"):
+        events.resolve(db, e)
     s.log_act(db, "자동 대응 다시 켬", "")
     db.commit()
     loop.wake()

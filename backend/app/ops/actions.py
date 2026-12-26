@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import notify
-from . import events, rules
+from . import act, events, rules
 
 log = logging.getLogger("wharfline.ops")
 
@@ -57,7 +57,7 @@ def evaluate(db: Session, now: float) -> int:
                 with db.begin_nested():
                     setup = rules.get(db, r.key)
                     if setup.mode != "off":
-                        notice(db, setup, e, now)
+                        (notice if r.group == "notify" else act.plan)(db, setup, e, now)
             except Exception:  # noqa: BLE001 - one rule's trouble must not keep the others from looking
                 log.exception("rule %s failed on event %s", r.key, e.id)
         e.needs_eval = False
@@ -88,7 +88,7 @@ def notice(db: Session, setup: rules.Setup, e: m.OpsEvent, now: float) -> None:
 
 def message(e: m.OpsEvent, phase: str) -> tuple[str, str, list[str], str]:
     """(notify event, title, lines, page)"""
-    path = f"/runs?run={e.run_no}" if e.run_no else "/inventory" if e.host_id or e.kind == "system.network" else "/notify" if e.kind == "notify.failing" else "/"
+    path = f"/runs?run={e.run_no}" if e.run_no else "/inventory" if e.host_id or e.kind == "system.network" else "/notify" if e.kind == "notify.failing" else "/ops" if e.kind.startswith("ops.") else f"/jobs/{e.job_id}" if e.job_id else "/"
     if phase == "over":
         title = {"host.offline": e.title.removesuffix(" 연결 끊김") + " 다시 연결됐어요", "system.network": "서버들이 다시 연결됐어요",
                  "notify.failing": e.title.removesuffix(" 알림이 계속 전송되지 않아요") + " 알림이 다시 전송돼요"}.get(e.kind, f"해결됨 · {e.title}")

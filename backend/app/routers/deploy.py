@@ -29,7 +29,8 @@ from .. import runner
 from .. import store as s
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
-from ..ops import failure
+from ..ops import act, failure
+from ..ops import events as ops_events
 from . import ops as ops_routes
 from .envs import plain_text, replace_vars, vars_from
 
@@ -162,6 +163,8 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
                 out.append({"kind": "hostKey", "tone": "bad", "title": f"{h.name} 호스트 키가 바뀌었어요",
                             "sub": f"{h.inventory.name} · {h.ip} · 확인 전까지 배포가 막혀요", "to": "/inventory", "hostId": h.id})
 
+    approvals = {r.no: r for r in db.scalars(select(m.Run).where(m.Run.status == "approval").order_by(m.Run.no))} if s.can(who, "approve") else {}
+    ready = {r.job_id: r for r in approvals.values() if r.origin == "rollback"}  # going back only waits for a yes
     if sees("jobs") or sees("runs"):
         jobs = {j.id for j in all_jobs(db, who)}
         cutoff = time.time() - FAILED_DAYS * 86400
@@ -176,11 +179,16 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
                 tags = [r.tag] if r.tag and r.tag != "-" else []
                 tags += [f"{k} {v}" for k, v in (r.extra_tags or {}).items()]
                 why = failure.LABELS.get((r.failure or {}).get("kind", ""), "")
+                if back := ready.get(r.job_id):
+                    approvals.pop(back.no)
+                    out.append({"kind": "approval", "tone": "bad", "title": f"{r.job} 배포 실패", "run": back.no,
+                                "sub": " · ".join([*tags, ago(r.started_at or 0), f"{act.version(back)}{act.josa(act.version(back), '으로', '로')} 되돌릴 준비가 됐어요"])})
+                    continue
                 out.append({"kind": "failed", "tone": "bad", "title": f"{r.job} 배포 실패",
                             "sub": " · ".join(x for x in [f"#{r.no}", *tags, ago(r.started_at or 0), why] if x), "run": r.no})
 
-    if s.can(who, "approve"):
-        for r in db.scalars(select(m.Run).where(m.Run.status == "approval").order_by(m.Run.no)):
+    if approvals:
+        for r in approvals.values():
             asker = names.get(r.requested_by or "", r.requested_by) or r.by
             out.append({"kind": "approval", "tone": "warn", "title": f"{r.job} 승인 대기",
                         "sub": " · ".join(x for x in (f"#{r.no}", f"{asker}님 요청", r.tag if r.tag != "-" else "") if x), "run": r.no})
@@ -1113,6 +1121,22 @@ def set_hook(job_id: str, body: HookIn, db: Session = Depends(get_db), scope: se
     return job_view(db, job, scope, who)
 
 
+@router.post("/jobs/{job_id}/hook-hold/clear", dependencies=[Depends(require("job_edit"))])
+def clear_hold(job_id: str, db: Session = Depends(get_db), scope: set[str] | None = Depends(build_scope), who: m.Member | None = Depends(viewer)):
+    """다시 켜기: 자동 배포 goes on after a rule held it back, failed versions included. Whoever may switch 자동 배포."""
+    me = s.current_member(db)
+    job = seen_job(db, job_id, me)
+    if not s.can_edit(me, job) or not s.can(me, "run_protected"):
+        raise HTTPException(403, NO_EDIT)
+    if job.hook_hold:
+        job.hook_hold = None
+        if e := ops_events.active(db, f"hook.paused:job:{job.id}"):
+            ops_events.resolve(db, e)
+        s.log_act(db, "자동 배포 다시 켜기", job.name)
+        db.commit()
+    return job_view(db, job, scope, who)
+
+
 class RunIn(BaseModel):
     tag: str = "latest"
     groups: list[str] = []
@@ -1506,6 +1530,8 @@ async def approve(no: int, db: Session = Depends(get_db)):  # async: the runner 
     job = db.get(m.Job, rec.job_id)
     if not job:
         raise HTTPException(400, "작업이 지워져서 실행할 수 없어요.")
+    if why := act.approval_problem(db, rec):  # asked by a rule a while ago: does it still fit?
+        raise HTTPException(409, f"{why}. 지금은 이 배포를 시작하지 않는 게 좋아요.")
     me = s.current_member(db)
     rec.decided_by, rec.decided_at = me.email, datetime.now(timezone.utc)
     s.log_act(db, "배포 승인", f"{rec.job} #{no} · {rec.tag} · 요청 {rec.by}")

@@ -49,6 +49,9 @@ DEFAULTS: dict[str, Any] = {
 }
 
 LABEL = {"ok": "배포 성공", "bad": "배포 실패", "cancel": "배포 취소", "approval": "승인 대기"}
+# What a rule started (app/ops/act.py) is told by what it was for.
+OURS = {"rollback": {"ok": "이전 버전으로 되돌렸어요", "approval": "되돌릴까요? 승인 필요", "cancel": "되돌리기 취소"},
+        "retry": {"ok": "다시 시도해서 배포 성공", "bad": "다시 시도했지만 배포 실패", "approval": "다시 배포할까요? 승인 필요"}}
 EMOJI = {"ok": "✅", "bad": "❌", "cancel": "⏹️", "approval": "⏳", "alert": "🚨", "warn": "⚠️", "recovered": "✅"}
 NTFY_TAG = {"ok": "white_check_mark", "bad": "x", "cancel": "stop_button", "approval": "hourglass",
             "alert": "rotating_light", "warn": "warning", "recovered": "white_check_mark"}
@@ -109,7 +112,7 @@ def run_event(rec: m.Run, event: str) -> dict[str, Any]:
     """What a message needs to know about a run."""
     return {"event": event, "no": rec.no, "job": rec.job, "tag": rec.tag, "extra": dict(rec.extra_tags or {}),
             "duration": rec.duration, "trigger": rec.trigger, "by": None if rec.by == "시스템" else rec.by,
-            "target": rec.target, "origin": rec.origin}
+            "target": rec.target, "origin": rec.origin, "failure": rec.failure}
 
 
 def run_url(base: str, no: int) -> str:
@@ -124,7 +127,7 @@ def message(ev: dict[str, Any], base: str) -> dict[str, Any]:
     if e in PROBLEM:
         return {"title": f"{EMOJI[e]} {ev['title']}", "lines": [x for x in ev["lines"] if x],
                 "url": f"{base.rstrip('/')}{ev.get('path') or '/'}" if base else "", "linkText": "Wharfline에서 보기"}
-    title = f"{EMOJI[e]} {LABEL[e]} · {ev['job']}"
+    title = f"{EMOJI[e]} {OURS.get(ev.get('origin') or '', {}).get(e) or LABEL[e]} · {ev['job']}"
     lines: list[str] = []
     versions = [] if ev.get("tag") in (None, "", "-") else [ev["tag"]]
     versions += [f"{k}={v}" for k, v in (ev.get("extra") or {}).items()]
@@ -190,6 +193,8 @@ def requests_for(cfg: dict, secrets: dict, ev: dict, only: str | None = None) ->
 
 
 def wanted(cfg: dict, ev: dict) -> bool:
+    if ev.get("origin") in OURS:  # nobody pressed a button, so people are always told; a failed rollback has a message of its own
+        return ev["event"] != "bad" or ev["origin"] != "rollback"
     if not cfg["events"].get(ev["event"]):
         return False
     return not cfg["autoOnly"] or ev.get("origin") == "auto" or ev.get("trigger") == AUTO_TRIGGER

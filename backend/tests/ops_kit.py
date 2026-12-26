@@ -89,3 +89,18 @@ def member(email: str, role: str) -> None:
         if not db.get(m.Member, email):
             db.add(m.Member(email=email, name=email.split("@")[0], role=role, last="-"))
             db.commit()
+
+
+def go(client, now: float | None = None) -> None:
+    """A whole round: look and decide, then do it on the app's event loop."""
+    from app.ops import act
+
+    now = time.time() if now is None else now
+    tick(now)
+    client.portal.call(act.run_due, now)
+    tick(now)
+
+
+def last_action(action: str):
+    found = [a for a in rows("OpsAction") if a.action == action]
+    return found[-1] if found else None

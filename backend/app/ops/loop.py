@@ -1,4 +1,5 @@
-"""The loop: every 15 seconds, and right after a run ends, look (detect), decide (actions.evaluate) and tell people.
+"""The loop: every 15 seconds, and right after a run ends, look (detect), decide (actions.evaluate), tell people, and do
+what the rules decided (act.run_due).
 
 One instance runs it: whoever holds a Postgres advisory lock on a connection of its own. The lock goes with the
 connection, so a dead leader is replaced by itself. For a leader that lost only its connection, the unique keys of
@@ -18,7 +19,7 @@ from sqlalchemy.engine import Connection
 
 from .. import models as m
 from ..db import SessionLocal, engine
-from . import actions, detect
+from . import act, actions, detect
 
 log = logging.getLogger("wharfline.ops")
 
@@ -76,6 +77,7 @@ def look(now: float, started: float) -> list[str]:
             log.exception("ops: %s failed", name)
             bad.append(name)
 
+    part("settle", act.settle, now)
     at = detect.Look(now=now, started=started)
     for d in detect.DETECTORS:
         part(d.__name__, d, at)
@@ -122,6 +124,8 @@ class Loop:
             try:
                 leads = await asyncio.to_thread(self.leader.hold)
                 bad = await asyncio.to_thread(look, t0, self.started) if leads else []
+                if leads:
+                    await act.run_due(t0)
                 if leads and t0 - self.tidied > TIDY_EVERY:
                     await asyncio.to_thread(tidy, t0)
                     self.tidied = t0

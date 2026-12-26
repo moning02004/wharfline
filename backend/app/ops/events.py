@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .. import models as m
-from . import failure
+from . import failure, hold
 
 log = logging.getLogger("wharfline.ops")
 
@@ -101,6 +101,9 @@ def publish(db: Session) -> None:
 
 # ---------- runs ----------
 
+ENDS_WITH_SUCCESS = ("deploy.failed", "deploy.interrupted", "deploy.rollback_failed", "hook.paused", "ops.unknown")
+
+
 def failed(rec: m.Run) -> Found:
     why = failure.text(rec.failure)
     return Found("deploy.failed", f"run:{rec.no}", f"{rec.job} 배포 실패", " · ".join(x for x in (f"#{rec.no}", rec.tag if rec.tag != "-" else "", why) if x),
@@ -117,11 +120,22 @@ def run_ended(db: Session, rec: m.Run) -> None:
     """Called in the commit that ends a run. A problem here must never keep a run from ending."""
     try:
         with db.begin_nested():
+            job = db.get(m.Job, rec.job_id) if rec.job_id else None
+            if rec.status == "ok" and rec.origin != "rollback":
+                if job and rec.origin == "manual":  # a person got it working: whatever was held back is over
+                    job.hook_hold = None
+                elif job:
+                    hold.unblock(job)
             if rec.status == "ok":  # the job works again
                 for e in db.scalars(select(m.OpsEvent).where(m.OpsEvent.job_id == rec.job_id, m.OpsEvent.state != "resolved",
-                                                             m.OpsEvent.kind.in_(("deploy.failed", "deploy.interrupted")))).all():
-                    resolve(db, e)
+                                                             m.OpsEvent.kind.in_(ENDS_WITH_SUCCESS))).all():
+                    if e.kind != "hook.paused" or job is None or not hold.paused(job):
+                        resolve(db, e)
             elif rec.status == "bad":
                 report(db, failed(rec))
+                if rec.origin == "rollback" and job:  # nothing more is tried: a person has to look
+                    hold.pause(job, "자동 되돌리기도 실패", time.time())
+                    report(db, Found("deploy.rollback_failed", f"job:{job.id}", f"{job.name} 되돌리기도 실패했어요",
+                                     f"#{rec.no} · 서버를 직접 확인해 주세요. 자동 배포도 멈췄어요.", "bad", job_id=job.id, run_no=rec.no))
     except Exception:  # noqa: BLE001
         log.exception("could not record the end of run #%s", rec.no)

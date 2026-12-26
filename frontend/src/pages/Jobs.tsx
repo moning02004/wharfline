@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApi, useApp } from "../lib/app";
+import { RunTrigger, useRollbackRule } from "../lib/ops";
 import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, shortImage, useRun } from "../modals/RunModals";
@@ -216,7 +217,9 @@ function BuildRepoLines({ job }: { job: Job }) {
 function JobFlags({ job: j }: { job: Job }) {
   const flags: { on: boolean; tone: "warn" | "accent"; icon: IconName; label: string; title: string }[] = [
     { on: j.protected, tone: "warn", icon: "lock", label: "승인 필요", title: "Owner·Admin이 아니면 승인을 받아야 배포돼요" },
-    { on: j.hook, tone: "accent", icon: "refresh", label: "자동 배포", title: autoDeployText(j) },
+    j.hookHold?.paused
+      ? { on: j.hook, tone: "warn", icon: "alert", label: "자동 배포 멈춤", title: `${j.hookHold.paused.reason} · 작업 화면에서 다시 켤 수 있어요` }
+      : { on: j.hook, tone: "accent", icon: "refresh", label: "자동 배포", title: autoDeployText(j) },
   ];
   const on = flags.filter((f) => f.on);
   if (!on.length && !needsCheck(j)) return <span className="text-faint text-[12px]" title="승인 없이, 직접 실행할 때만 배포돼요">직접 배포</span>;
@@ -532,12 +535,13 @@ export function JobDetail() {
   const { id = "" } = useParams();
   const data = useJobs();
   const nav = useNavigate();
-  const { openModal, can, session } = useApp();
+  const { openModal, can, session, runAction } = useApp();
   const { openLog } = useRun();
   const { menuItems, runButton, rollbackButton, edit } = useJobActions(() => nav("/jobs"));
   const job = data?.find((j) => j.id === id);
   const running = job?.last.status === "run";
   const { data: runs } = useApi<Run[]>("/runs", running ? 3000 : 0);
+  const rollbackRule = useRollbackRule();
   if (!data) return <Loading />;
   if (!job) {
     return (
@@ -573,6 +577,18 @@ export function JobDetail() {
               <span title={stamp(j.last.at)}>
                 {since(j.last.at, j.last.time)}
                 {j.tagNow ? ` · 지금 ${j.tagNow}` : ""}
+              </span>
+            )}
+            {j.hook && j.hookHold?.paused && (
+              <span className="inline-flex items-center gap-2">
+                <Chip tone="warn" icon="alert">
+                  자동 배포 멈춤 · {j.hookHold.paused.reason}
+                </Chip>
+                {j.canEdit && can("run_protected") && (
+                  <Button size="sm" onClick={() => runAction(() => api.post(`/jobs/${j.id}/hook-hold/clear`), "자동 배포를 다시 켰어요")}>
+                    다시 켜기
+                  </Button>
+                )}
               </span>
             )}
           </span>
@@ -668,6 +684,9 @@ export function JobDetail() {
                     <span className={needsCheck(j) ? "text-warn" : undefined}>
                       {autoDeployText(j)} · {j.autoDelay ?? session?.autoDelayDefault ?? 20}초 기다린 뒤
                       {j.autoDelay == null && <span className="text-muted"> (기본값)</span>}
+                      {j.hookHold?.blocked?.length ? (
+                        <span className="block text-warn">되돌린 버전은 저절로 배포하지 않아요: {j.hookHold.blocked.map((x) => x.split("/").pop()).join(", ")}</span>
+                      ) : null}
                     </span>
                   ),
                   "!whitespace-normal",
@@ -683,7 +702,7 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
-                ["안전장치", [j.protected && "운영 보호", j.rollback && "실패 시 되돌리기(준비 중)"].filter(Boolean).join(" · ") || "없음"],
+                ["안전장치", [j.protected && "운영 보호", j.rollback && `실패 시 되돌리기${rollbackRule.suffix}`].filter(Boolean).join(" · ") || "없음"],
                 [
                   "권한",
                   j.editors.groups.length || j.editors.members.length
@@ -730,7 +749,7 @@ export function JobDetail() {
                     <StatusPill status={r.status} />
                   </td>
                   <td className="text-muted">
-                    {r.trigger}
+                    <RunTrigger run={r} />
                     <Byline label="실행" name={r.by} />
                   </td>
                   <td className="font-mono">{r.tag}</td>
@@ -966,7 +985,9 @@ export function Runs() {
                   <td>
                     <StatusPill status={r.status} />
                   </td>
-                  <td className="text-muted">{r.trigger}</td>
+                  <td className="text-muted">
+                    <RunTrigger run={r} />
+                  </td>
                   <td className="font-mono">{r.tag}</td>
                   <td className="tabular-nums text-muted">{r.duration}</td>
                   <td className="text-muted" title={stamp(r.at)}>

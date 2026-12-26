@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from . import buildrepos, githooks
 from . import models as m
+from .ops import hold
 
 
 def skip_reason(job: m.Job, ref: str, tag: str, built: m.Build | None) -> str | None:
@@ -31,6 +32,8 @@ def skip_reason(job: m.Job, ref: str, tag: str, built: m.Build | None) -> str | 
 def expected(db: Session, job: m.Job, ref: str, tag: str) -> tuple[bool, m.Build | None]:
     """(should this tag have gone out by itself by now, the build that pushed it)"""
     if not job.hook or githooks.is_test_tag(tag):
+        return False, None
+    if hold.reason(job, [(ref, tag)]):
         return False, None
     built, held = githooks.pushed_by(db, ref, tag)
     if held:

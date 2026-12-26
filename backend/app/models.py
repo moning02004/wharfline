@@ -358,6 +358,8 @@ class Job(Base):
     auto_delay: Mapped[int | None] = mapped_column(Integer)
     # When what 자동 배포 follows last changed (on/off, tag rule, images): tags pushed before it were never meant to deploy.
     hook_at: Mapped[float | None] = mapped_column(Float)
+    # 자동 배포 held back by the ops rules, without touching `hook` (app/ops/hold.py): {paused: {reason, at}, blocked: ["ref:tag"]}
+    hook_hold: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # 도메인: routed through each server's nginx proxy after a deploy (app/jobsites.py): [{domain, target}], and
     # {domain, gone: true} for ones taken off, which the next deploy removes.
     sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
@@ -393,7 +395,7 @@ class Job(Base):
                 "sites": [{"domain": x["domain"], "target": x["target"]} for x in self.sites or [] if not x.get("gone")],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
-                "createdBy": self.created_by}
+                "createdBy": self.created_by, "hookHold": self.hook_hold}
 
 
 def _image_refs(extras: list[dict[str, str]] | None) -> list[str]:
@@ -453,12 +455,15 @@ class Run(Base):
     failure: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # What it deployed besides the images (app/ops/jobconfig.py): {files, env, setup, remote}
     config: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The decision (ops_actions.id) that started it. Unique: one decision never makes two runs. No foreign key: decisions are
+    # tidied away after half a year, runs stay.
+    ops_action_id: Mapped[int | None] = mapped_column(Integer, unique=True)
 
     def to_dict(self) -> dict[str, Any]:
         d = {"no": self.no, "job": self.job, "jobId": self.job_id, "target": self.target, "tag": self.tag,
              "status": self.status, "by": self.by, "trigger": self.trigger, "time": self.time, "at": self.started_at, "duration": self.duration,
              "requestedBy": self.requested_by, "decidedBy": self.decided_by, "extraTags": self.extra_tags or {}, "filesVer": self.files_ver,
-             "buildId": self.build_id, "origin": self.origin, "failure": self.failure,
+             "buildId": self.build_id, "origin": self.origin, "failure": self.failure, "opsActionId": self.ops_action_id,
              "decidedAt": self.decided_at.isoformat() if self.decided_at else None}
         if self.steps:
             d["steps"] = self.steps

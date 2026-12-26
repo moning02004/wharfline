@@ -18,6 +18,7 @@ from .. import runner
 from .. import store as s
 from ..db import SessionLocal, get_db
 from ..deps import build_scope, require, require_login, require_sudo
+from ..ops import hold
 
 MAX_BODY = 1024 * 1024
 
@@ -37,6 +38,9 @@ def _queue_image(db: Session, job: m.Job, ref: str, tag: str, built: m.Build | N
         return False
     # A named image gets the new tag; a watched-only one (written tag in the file) just redeploys.
     main, extra = autodeploy.tags_for(job, ref, tag)
+    if held := hold.reason(job, [(ref, tag)]):
+        s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {held}", "warn")
+        return False
     runner.queue_auto(job.id, main, extra, built.id if built else None,
                       targets=buildrepos.image_targets(ref, job.image, job.extra_images))
     s.log_act(db, "자동 배포 예약", f"{job.name} · {ref}:{tag}")
@@ -93,6 +97,9 @@ def auto_deploy_build(db: Session, b: m.Build) -> list[str]:
             s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {label} 태그 {b.tag}가 규칙에 안 맞아요", "warn")
             continue
         tag, extra = buildrepos.build_tags(rows, job.image, job.default_tag, job.extra_images, b.tag)
+        if held := hold.reason(job, runner.wanted_images(job, tag, extra)):
+            s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {held}", "warn")
+            continue
         runner.queue_auto(job.id, tag, extra, b.id, f"빌드 성공 #{b.run_number or b.run_id}",
                           targets=buildrepos.build_targets(rows, job.image, job.extra_images))
         queued.append(job.name)
