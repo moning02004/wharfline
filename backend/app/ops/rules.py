@@ -18,6 +18,9 @@ MODES = ("off", "observe", "on")
 MODE_LABEL = {"off": "끔", "observe": "관찰", "on": "켬"}
 
 
+HEALTH_KINDS = ("container.unhealthy", "container.restarting", "container.down", "host.disk", "host.memory", "cert.expiring", "host.key_changed")
+
+
 @dataclass(frozen=True)
 class Param:
     label: str
@@ -54,6 +57,8 @@ RULES: dict[str, Rule] = {r.key: r for r in (
          {"factor": Param("평소보다 이만큼 오래 걸리면", 3, 2, 10, "배"), "queueMinutes": Param("순서를 이만큼 기다리면", 30, 5, 240, "분"),
           "approvalMinutes": Param("승인을 이만큼 기다리면", 60, 10, 1440, "분"), "missedMinutes": Param("새 이미지가 이만큼 배포되지 않으면", 10, 5, 240, "분")},
          ("deploy.slow", "deploy.stuck", "deploy.interrupted", "image.missed")),
+    Rule("notify_host_health", "notify", "서버 상태가 나빠지면 알리기", "컨테이너, 디스크, 메모리, 인증서, 호스트 키를 봐요. 같은 문제는 6시간에 한 번만 알리고, 나아지면 한 번 더 알려요.", "on",
+         "컨테이너가 꺼지거나 디스크·메모리가 부족하거나 인증서가 갱신되지 않을 때", {}, HEALTH_KINDS),
     Rule("notify_ops", "notify", "알림이나 자동 대응에 문제가 생기면 알리기", "알림이 계속 전송되지 않거나 자동 대응이 실패하면, 되는 채널로 알려요.", "on",
          "알림 전송이나 자동 대응이 실패했을 때",
          {}, ("notify.failing", "deploy.rollback_failed", "hook.paused", "ops.paused", "ops.unknown")),

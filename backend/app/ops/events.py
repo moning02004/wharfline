@@ -71,14 +71,15 @@ def report(db: Session, f: Found, now: float | None = None) -> m.OpsEvent:
     return e
 
 
-def resolve(db: Session, e: m.OpsEvent, now: float | None = None) -> None:
+def resolve(db: Session, e: m.OpsEvent, now: float | None = None, quiet: bool = False) -> None:
+    """The problem is over. `quiet`: nobody is told, because it went away rather than got better."""
     e = db.scalar(select(m.OpsEvent).where(m.OpsEvent.id == e.id).with_for_update().execution_options(populate_existing=True))
     if e is None or e.state == "resolved":
         return
     if e.state == "watching":  # it never lasted long enough to be a problem
         db.delete(e)
         return
-    e.state, e.resolved_at, e.needs_eval = "resolved", time.time() if now is None else now, True
+    e.state, e.resolved_at, e.needs_eval = "resolved", time.time() if now is None else now, not quiet
 
 
 def sync(db: Session, kind: str, found: Iterable[Found], keep: Iterable[str] = (), now: float | None = None) -> None:

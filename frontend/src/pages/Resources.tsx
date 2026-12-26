@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
-import type { Build, GitProvider, Image, ImageUsage, Inventory as Inv, Key, Registry, Repo } from "../lib/types";
+import type { Build, GitProvider, Image, ImageUsage, Inventory as Inv, Key, Registry, Repo , OpsEvent } from "../lib/types";
 import { EditHostModal, EditInventoryModal, HostKeyModal, MoveHostModal, NewHostModal, NewImageModal, NewInventoryModal, NewKeyModal, NewRegistryModal, PubKeyModal, copyText } from "../modals/ResourceModals";
 import { AgentSettingsModal, AgentState, AgentTokenModal, ConvertHostModal } from "../modals/AgentModals";
+import { ServerHealth } from "../components/ServerHealth";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
 import { Banner, Button, Card, CardHeader, cx, Chip, Dot, ErrorText, Field, Input, KV, Loading, PageHeader, Seg, Select, TableWrap, Textarea } from "../components/ui";
@@ -825,6 +826,7 @@ export function ConfirmDelete({ title, children, action, onConfirm, onClose }: {
 
 export function Inventory() {
   const { data } = useApi<Inv[]>("/inventory");
+  const { data: events } = useApi<OpsEvent[]>("/ops/events");
   const { openModal, toast, can, withSudo, refresh } = useApp();
   const manage = can("resources");
   const [pinging, setPinging] = useState<string | null>(null);
@@ -1004,7 +1006,8 @@ export function Inventory() {
                     <th>이름</th>
                     <th>주소</th>
                     <th>에이전트</th>
-                    <th>상태</th>
+                    <th>연결</th>
+                    <th>서버 상태</th>
                     <th />
                   </tr>
                 </thead>
@@ -1042,6 +1045,9 @@ export function Inventory() {
                       <td>
                         <AgentState h={h} />
                       </td>
+                      <td>
+                        <ServerHealth h={h} events={events} />
+                      </td>
                       <td className="text-right">
                         <div className="inline-flex items-center gap-1.5">
                           {h.mode === "ssh" && manage && (
@@ -1054,7 +1060,7 @@ export function Inventory() {
                               설치 명령
                             </Button>
                           )}
-                          {h.mode === "ssh" && h.hostKey === "changed" && manage && (
+                          {((h.mode === "ssh" && h.hostKey === "changed") || h.agent?.health?.keysChanged) && manage && (
                             <Button size="sm" variant="danger" onClick={() => openModal((c) => <HostKeyModal invId={inv.id} ix={ix} host={h} onClose={c} />)}>
                               지문 확인
                             </Button>

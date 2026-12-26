@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from . import crypto
 from .db import Base
+from .ops import report
 
 
 class Setting(Base):
@@ -126,7 +127,8 @@ class Host(Base):
     status: Mapped[str] = mapped_column(String(16), default="on")  # on | off | pending (agent not enrolled yet)
     # The Wharfline agent on this server (agent.py, routers/agent.py). Deploys go through it; Wharfline keeps no SSH key.
     #   agent_id: random id the agent signs requests with; agent_key: its Ed25519 public key (base64, raw 32 bytes).
-    #   agent_info: what it reports — hostname, ip, version, policy {users, paths}, sudo {user: bool}, containers [...].
+    #   agent_info: what it reports — hostname, ip, version, policy {users, paths}, sudo {user: bool}, containers [...],
+    #   and the server's state with what is remembered about it (app/ops/report.py).
     agent_id: Mapped[str | None] = mapped_column(String(32), unique=True)
     agent_key: Mapped[str | None] = mapped_column(String(64))
     agent_box: Mapped[str | None] = mapped_column(String(64))  # its X25519 public key: tasks are sealed to it
@@ -146,7 +148,7 @@ class Host(Base):
                 "mode": "agent" if self.agent_id else ("pending" if self.status == "pending" else "ssh"),
                 "agent": {"version": self.agent_version, "seen": self.agent_seen, "hostname": info.get("hostname"),
                           "policy": info.get("policy") or {}, "sudo": info.get("sudo") or {},
-                          "containers": info.get("containers") or []} if self.agent_id else None}
+                          "containers": info.get("containers") or [], "health": report.view(info)} if self.agent_id else None}
 
 
 class EnrollToken(Base):

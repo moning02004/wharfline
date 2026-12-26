@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import autodeploy, buildrepos, githooks, notify, runner
 from .. import models as m
-from . import events, hold, rules
+from . import events, health, hold, rules
 from .events import Found
 
 START_GRACE = 180.0  # after a start the agents need a moment to come back: nothing new is opened about them
@@ -188,7 +188,7 @@ def gone(db: Session, look: Look) -> None:
         events.resolve(db, e, look.now)
 
 
-DETECTORS: tuple[Callable[[Session, Look], None], ...] = (hosts_offline, deploys_slow, deploys_stuck, failed_missed, images_missed, notify_failing, gone)
+DETECTORS: tuple[Callable[[Session, Look], None], ...] = (hosts_offline, deploys_slow, deploys_stuck, failed_missed, images_missed, health.servers, notify_failing, gone)
 
 
 def frozen(db: Session) -> bool:

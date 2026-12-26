@@ -17,13 +17,13 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import notify
-from . import act, events, rules
+from . import act, detect, events, rules
 
 log = logging.getLogger("wharfline.ops")
 
 ME = f"{socket.gethostname()}:{os.getpid()}"[:64]
-AGAIN = {"host.offline": 1800.0, "system.network": 1800.0}  # at most one message about the same thing in this long
-RECOVERS = ("host.offline", "system.network", "notify.failing")  # worth saying when it is over
+AGAIN = {"host.offline": 1800.0, "system.network": 1800.0, **{k: 21600.0 for k in rules.HEALTH_KINDS}}  # at most one message about the same thing in this long
+RECOVERS = ("host.offline", "system.network", "notify.failing", *(k for k in rules.HEALTH_KINDS if k != "host.key_changed"))  # worth saying when it is over
 TRIES, TRY_AFTER, STALE = 3, 60.0, 120.0
 NO_CHANNEL = "알림을 받을 곳이 없어요"
 
@@ -91,9 +91,9 @@ def message(e: m.OpsEvent, phase: str) -> tuple[str, str, list[str], str]:
     path = f"/runs?run={e.run_no}" if e.run_no else "/inventory" if e.host_id or e.kind == "system.network" else "/notify" if e.kind == "notify.failing" else "/ops" if e.kind.startswith("ops.") else f"/jobs/{e.job_id}" if e.job_id else "/"
     if phase == "over":
         title = {"host.offline": e.title.removesuffix(" 연결 끊김") + " 다시 연결됐어요", "system.network": "서버들이 다시 연결됐어요",
-                 "notify.failing": e.title.removesuffix(" 알림이 계속 전송되지 않아요") + " 알림이 다시 전송돼요"}.get(e.kind, f"해결됨 · {e.title}")
+                 "notify.failing": e.title.removesuffix(" 알림이 계속 전송되지 않아요") + " 알림이 다시 전송돼요"}.get(e.kind) or (e.detail or {}).get("over") or f"해결됨 · {e.title}"
         lasted = max(0, (e.resolved_at or 0) - (e.opened_at or 0))
-        return "recovered", title, [f"{max(1, int(lasted // 60))}분 만이에요"], path
+        return "recovered", title, [f"{detect.minutes(lasted)} 만이에요"], path
     return "alert" if e.severity == "bad" else "warn", e.title, [(e.detail or {}).get("text", "")], path
 
 

@@ -35,6 +35,8 @@ services:
       WHARFLINE_AGENT_URL: ${WHARFLINE_AGENT_URL:-}
       # Deploys that may run at once, across all jobs (runs of one job always go one after another).
       WHARFLINE_RUN_CAPACITY: ${WHARFLINE_RUN_CAPACITY:-10}
+      # 자동 대응: 0 stops every retry, rollback and deploy it would do by itself; noticing and telling go on.
+      WHARFLINE_OPS_ACTIONS: ${WHARFLINE_OPS_ACTIONS:-1}
     secrets: [master_keys]
     depends_on:
       db:

@@ -883,20 +883,34 @@ export function NewHostModal({ inventory: inv, onClose }: { inventory: Inventory
 
 export function HostKeyModal({ invId, ix, host, onClose }: { invId: string; ix: number; host: Host; onClose: () => void }) {
   const { withSudo, refresh, toast } = useApp();
+  const x = host.agent?.health;
+  const changed = Object.keys({ ...x?.hostKeysOk, ...x?.hostKeys }).filter((k) => x?.hostKeysOk?.[k] !== x?.hostKeys?.[k]);
+  const prints = (keys?: Record<string, string>) => (
+    <span className="flex flex-col gap-1 whitespace-normal break-all">
+      {changed.map((k) => (
+        <span key={k}>
+          <span className="text-muted">{k}</span> {keys?.[k] ?? "없음"}
+        </span>
+      ))}
+    </span>
+  );
   return (
     <>
       <ModalHead title="호스트 키가 바뀌었어요" sub={`${host.name} · ${host.ip}:${host.port}`} onClose={onClose} />
       <ModalBody>
         <Banner tone="warn" icon="alert" title="서버를 다시 설치했거나 SSH 키를 새로 만든 적이 없다면 승인하지 마세요.">
-          누군가 이 주소로 오는 접속을 가로채고 있을 수 있어요.
+          {x ? "다른 서버가 이 서버의 디스크를 복제해서 쓰고 있을 수 있어요. 승인하기 전까지 배포는 그대로 돼요." : "누군가 이 주소로 오는 접속을 가로채고 있을 수 있어요."}
         </Banner>
         <KV
           labelWidth={90}
-          items={[
-            ["저장된 지문", <span className="whitespace-normal break-all">SHA256:Ln2Tq8Vx1Rb5Kc9Wm3Yh7Pz0Ja4Sd6Fe</span>, "font-mono !whitespace-normal"],
-            ["지금 지문", <span className="whitespace-normal break-all text-bad">SHA256:Mf7Ua3Qy9Ec1Xn5Bv8Hk2Lr6Wt0Jp4Zs</span>, "font-mono !whitespace-normal"],
-            ["처음 감지", "오늘 12:10:47"],
-          ]}
+          items={
+            x
+              ? [
+                  ["저장된 지문", prints(x.hostKeysOk), "font-mono !whitespace-normal"],
+                  ["지금 지문", <span className="text-bad">{prints(x.hostKeys)}</span>, "font-mono !whitespace-normal"],
+                ]
+              : [["저장된 지문", <span className="whitespace-normal break-all">{host.fingerprint ?? "-"}</span>, "font-mono !whitespace-normal"]]
+          }
         />
       </ModalBody>
       <ModalFoot>

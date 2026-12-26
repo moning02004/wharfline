@@ -43,6 +43,7 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from cryptography import x509
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -60,6 +61,9 @@ HOST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 LOCAL_KEY_MARK = "wharfline-agent-local"
 INFO = b"wharfline-agent-seal-v1"
+CAPS = ["health"]  # what this agent reports beyond deploying: Wharfline tells "all is well" from "an older agent, can't say"
+MAX_CONTAINERS = 100
+PROXY_DIR = "srv/nginx"  # the reverse proxy Wharfline installs (backend/app/proxykit)
 
 
 def log(*a: Any) -> None:
@@ -279,15 +283,45 @@ def docker_cli(*args: str, timeout: float = 30) -> str:
         return ""
 
 
-def containers() -> list[dict[str, Any]]:
-    """Running containers with the image digest they run: what Wharfline shows as "on this server"."""
-    ids = docker_cli("ps", "-q").split()[:100]
+def container_info() -> dict[str, Any]:
+    """{containers, stopped, cut}: running containers with the image digest they run (what Wharfline shows as "on this
+    server"), and those that are not running but were meant to stay: compose services and ones with a restart policy.
+
+    `cut`: how many were left out. Empty when Docker didn't answer: that is not "no containers"."""
+    up_ids = docker_ids()
+    all_ids = docker_ids("-a")
+    if up_ids is None or all_ids is None:
+        return {}
+    running = set(up_ids)
+    off_ids = [i for i in all_ids if i not in running]
+    up, off = inspect(up_ids[:MAX_CONTAINERS]), inspect(off_ids[:MAX_CONTAINERS])
+    if up is None or off is None:
+        return {}
+    cut = max(0, len(up_ids) - MAX_CONTAINERS) + max(0, len(off_ids) - MAX_CONTAINERS)
+    stopped = [c for c in off if (c["service"] or c["policy"] not in ("", "no")) and not c.get("oneoff")]
+    return {"containers": up, "stopped": stopped, "cut": cut}
+
+
+def docker_ids(*flags: str) -> list[str] | None:
+    """Container ids, newest first; None when Docker didn't answer."""
+    try:
+        r = subprocess.run(["docker", "ps", "-q", "--no-trunc", *flags], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.split() if r.returncode == 0 else None
+
+
+def inspect(ids: list[str]) -> list[dict[str, Any]] | None:
+    """What Wharfline is told about these containers. One removed since the listing is left out; None when Docker didn't answer."""
     if not ids:
         return []
     try:
-        rows = json.loads(docker_cli("inspect", *ids) or "[]")
-    except ValueError:
-        return []
+        r = subprocess.run(["docker", "inspect", "--type", "container", *ids], capture_output=True, text=True, timeout=30)
+        rows = json.loads(r.stdout or "[]")  # with one of them gone it exits 1 and still prints the others
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not rows and r.returncode != 0 and "No such" not in r.stderr:
+        return None
     images: dict[str, list[str]] = {}
     image_ids = sorted({r.get("Image", "") for r in rows if r.get("Image")})
     if image_ids:
@@ -298,11 +332,124 @@ def containers() -> list[dict[str, Any]]:
             pass
     out = []
     for r in rows:
-        labels = (r.get("Config") or {}).get("Labels") or {}
-        out.append({"name": (r.get("Name") or "").lstrip("/"), "image": (r.get("Config") or {}).get("Image", ""),
-                    "digests": images.get(r.get("Image", ""), [])[:3], "state": (r.get("State") or {}).get("Status", ""),
-                    "project": labels.get("com.docker.compose.project", ""),
-                    "dir": labels.get("com.docker.compose.project.working_dir", ""), "started": (r.get("State") or {}).get("StartedAt", "")})
+        labels, st = (r.get("Config") or {}).get("Labels") or {}, r.get("State") or {}
+        c = {"name": (r.get("Name") or "").lstrip("/"), "image": (r.get("Config") or {}).get("Image", ""),
+             "digests": images.get(r.get("Image", ""), [])[:3], "state": st.get("Status", ""),
+             "project": labels.get("com.docker.compose.project", ""),
+             "dir": labels.get("com.docker.compose.project.working_dir", ""), "started": st.get("StartedAt", ""),
+             "id": (r.get("Id") or "")[:12], "service": labels.get("com.docker.compose.service", ""),
+             "restarts": int(r.get("RestartCount") or 0), "health": (st.get("Health") or {}).get("Status", ""),
+             "exitCode": int(st.get("ExitCode") or 0), "oom": bool(st.get("OOMKilled")),
+             "policy": ((r.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name", "")}
+        if labels.get("com.docker.compose.oneoff", "").lower() == "true":
+            c["oneoff"] = True  # `docker compose run`: meant to end
+        out.append(c)
+    return out
+
+
+# ---------- the server's own state ----------
+
+def host_path(path: str) -> Path:
+    """An absolute path of the server, seen from here. Links are followed inside the server's own tree: an absolute
+    link would otherwise lead into this container."""
+    parts, done, hops = list(PurePosixPath(path).parts[1:]), PurePosixPath("/"), 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            done = done.parent
+            continue
+        here = HOST_ROOT / str(done / part).lstrip("/")
+        if here.is_symlink() and hops < 20:
+            hops += 1
+            to = PurePosixPath(os.readlink(here))
+            if to.is_absolute():
+                done = PurePosixPath("/")
+            parts = [x for x in to.parts if x != "/"] + parts
+            continue
+        done = done / part
+    return HOST_ROOT / str(done).lstrip("/")
+
+
+def disk() -> list[dict[str, Any]]:
+    """How full the file systems of / and of Docker's data are, counted like df. One line when they are the same."""
+    out, seen = [], set()
+    docker_root = docker_cli("info", "--format", "{{.DockerRootDir}}").strip()
+    for path in ("/", docker_root):
+        if not path.startswith("/"):
+            continue
+        try:
+            real = host_path(path)
+            dev, v = os.stat(real).st_dev, os.statvfs(real)
+        except (OSError, AttributeError):
+            continue
+        used, free = (v.f_blocks - v.f_bfree) * v.f_frsize, v.f_bavail * v.f_frsize
+        if dev in seen or used + free <= 0:
+            continue
+        seen.add(dev)
+        out.append({"path": path, "total": used + free, "free": free})
+    return out
+
+
+def memory() -> dict[str, int]:
+    """{total, free} in bytes; free is what programs could still get (MemAvailable)."""
+    try:
+        kb = dict(re.findall(r"^(\w+):\s+(\d+) kB", (HOST_ROOT / "proc/meminfo").read_text(), re.M))
+        return {"total": int(kb["MemTotal"]) * 1024, "free": int(kb["MemAvailable"]) * 1024}
+    except (OSError, KeyError):
+        return {}
+
+
+def certs() -> list[dict[str, Any]]:
+    """Domain, start and end of the certificates of the sites the proxy serves. Nothing else of them leaves the server."""
+    out = []
+    try:
+        sites = sorted(p.name for p in host_path(f"/{PROXY_DIR}/sites").iterdir() if re.fullmatch(r"[A-Za-z0-9.-]{1,253}", p.name) and "." in p.name.strip("."))
+    except OSError:
+        return []
+    for domain in sites[:200]:
+        try:
+            pem = host_path(f"/{PROXY_DIR}/certbot/conf/live/{domain}/fullchain.pem").read_bytes()
+            c = x509.load_pem_x509_certificate(pem)
+        except (OSError, ValueError):
+            continue  # not issued yet
+        out.append({"domain": domain, "from": int(c.not_valid_before_utc.timestamp()), "until": int(c.not_valid_after_utc.timestamp())})
+    return out
+
+
+def host_keys() -> dict[str, str]:
+    """Fingerprints of the server's SSH host keys, {type: "SHA256:…"}: they change when it was installed anew."""
+    out = {}
+    for parts in public_host_keys():
+        try:
+            out[parts[0]] = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(parts[1])).digest()).decode().rstrip("=")
+        except ValueError:
+            continue
+    return out
+
+
+def public_host_keys() -> list[list[str]]:
+    out = []
+    for f in sorted((HOST_ROOT / "etc/ssh").glob("ssh_host_*_key.pub")):
+        try:
+            parts = f.read_text().split()
+        except OSError:
+            continue
+        if len(parts) >= 2:
+            out.append(parts[:2])
+    return out
+
+
+def health_info() -> dict[str, Any]:
+    """Everything Wharfline watches on this server. A part that can't be read is left out and never stops the poll:
+    deploys come through it."""
+    out: dict[str, Any] = {"caps": CAPS}
+    for key, read in (("", container_info), ("disk", disk), ("mem", memory), ("certs", certs), ("hostKeys", host_keys)):
+        try:
+            v = read()
+        except Exception as e:  # noqa: BLE001
+            log(f"could not read {key or 'containers'}: {type(e).__name__}: {e}")
+            continue
+        out.update(v if not key else {key: v})
     return out
 
 
@@ -341,7 +488,7 @@ class Agent:
     def info(self, full: bool) -> dict[str, Any]:
         d = base_info(self.policy)
         if full:
-            d["containers"] = containers()
+            d.update(health_info())
             d["docker"] = docker_cli("version", "--format", "{{.Server.Version}}").strip()
         return d
 
@@ -598,12 +745,7 @@ class Agent:
 def host_known_hosts(port: int) -> str:
     """known_hosts lines for 127.0.0.1 from the server's own host keys (no trust-on-first-use)."""
     host = "127.0.0.1" if port == 22 else f"[127.0.0.1]:{port}"
-    out = []
-    for f in sorted((HOST_ROOT / "etc/ssh").glob("ssh_host_*_key.pub")):
-        parts = f.read_text().split()
-        if len(parts) >= 2:
-            out.append(f"{host} {parts[0]} {parts[1]}")
-    return "\n".join(out) + "\n"
+    return "\n".join(f"{host} {kind} {key}" for kind, key in public_host_keys()) + "\n"
 
 
 def snapshot(root: Path) -> set[str]:

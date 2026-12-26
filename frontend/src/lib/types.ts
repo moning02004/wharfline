@@ -52,6 +52,26 @@ export interface AgentContainer {
   state: string;
   project: string;
   dir: string;
+  /** From agents that report health */
+  restarts?: number;
+  health?: "" | "starting" | "healthy" | "unhealthy";
+  exitCode?: number;
+}
+
+/** The server's own state. known: false for an agent too old to report it. */
+export interface AgentHealth {
+  known: boolean;
+  at?: number | null;
+  disk?: { path: string; total: number; free: number }[];
+  mem?: { total: number; free: number } | null;
+  certs?: { domain: string; from: number; until: number }[];
+  /** Not running, but meant to stay */
+  stopped?: AgentContainer[];
+  /** Containers left out of a report that was too long */
+  cut?: number;
+  hostKeys?: Record<string, string>;
+  hostKeysOk?: Record<string, string>;
+  keysChanged?: boolean;
 }
 
 /** What a server's Wharfline agent reports. Users and paths are fixed on the server, not in Wharfline. */
@@ -63,6 +83,7 @@ export interface AgentInfo {
   policy: { users?: string[]; paths?: string[] };
   sudo: Record<string, boolean>;
   containers: AgentContainer[];
+  health?: AgentHealth;
 }
 
 export interface Host {
@@ -73,6 +94,8 @@ export interface Host {
   user: string;
   group: string;
   hostKey: "ok" | "changed";
+  /** Pinned SSH host key, for servers still on SSH */
+  fingerprint?: string | null;
   status: "on" | "off" | "pending";
   /** agent: deploys through its agent · pending: waiting for the agent to enroll · ssh: old server, needs converting */
   mode?: "agent" | "pending" | "ssh";
