@@ -540,8 +540,9 @@ export function JobDetail() {
   const { menuItems, runButton, rollbackButton, edit } = useJobActions(() => nav("/jobs"));
   const job = data?.find((j) => j.id === id);
   const running = job?.last.status === "run";
-  const { data: runs } = useApi<Run[]>("/runs", running ? 3000 : 0);
   const rollbackRule = useRollbackRule();
+  // Only this job's runs: 20 are shown, the 21st tells there are more.
+  const { data: runs } = useApi<Run[]>(`/runs?job=${encodeURIComponent(id)}&limit=21`, running ? 3000 : 0);
   if (!data) return <Loading />;
   if (!job) {
     return (
@@ -554,7 +555,7 @@ export function JobDetail() {
     );
   }
   const j = job;
-  const mine = (runs ?? []).filter((r) => r.jobId === j.id);
+  const mine = runs ?? [];
   const more = menuItems(j, { withEdit: false, withRuns: false, withRollback: false });
   return (
     <>

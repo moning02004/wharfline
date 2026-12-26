@@ -96,8 +96,16 @@ def current_session(db: Session) -> m.LoginSession | None:
     ra = authn.current()
     if not ra.token:
         return None
+    # Asked several times a request (login check, viewer, permission): read once per token. Holding the row also keeps
+    # it in the session's identity map, which only holds rows weakly.
+    known = db.info.get("wharfline_session")
+    if known and known[0] == ra.token:
+        return known[1]
     row = db.get(m.LoginSession, authn.token_hash(ra.token))
-    if not row or session_expired(db, row):
+    if row and session_expired(db, row):
+        row = None
+    db.info["wharfline_session"] = (ra.token, row)
+    if not row:
         return None
     if not ra.touched and row.stage == "ok" and time.time() - row.last_seen > authn.TOUCH_SECONDS:
         ra.touched = True
