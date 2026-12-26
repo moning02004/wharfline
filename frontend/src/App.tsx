@@ -8,6 +8,7 @@ import { NewPlaybookPage } from "./pages/PlaybookEditor";
 import { Inventory, Keys, Registries, Repos, Webhooks } from "./pages/Resources";
 import Envs from "./pages/Envs";
 import { Activity, Members, Notify, Security } from "./pages/Admin";
+import { Ops } from "./pages/Ops";
 import Notes from "./pages/Notes";
 import Login from "./pages/Login";
 
@@ -37,6 +38,7 @@ export default function App() {
         <Route path="/members" element={<Members />} />
         <Route path="/security" element={<Security />} />
         <Route path="/notify" element={<Notify />} />
+        <Route path="/ops" element={<Ops />} />
         <Route path="/notes" element={<Notes />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

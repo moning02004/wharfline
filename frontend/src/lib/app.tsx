@@ -29,6 +29,7 @@ export const ROUTES = [
   { id: "members", path: "/members", label: "멤버와 권한", icon: "users", grp: "관리" },
   { id: "security", path: "/security", label: "보안", icon: "shield", grp: "관리" },
   { id: "notify", path: "/notify", label: "배포 알림", icon: "bell", grp: "관리" },
+  { id: "ops", path: "/ops", label: "자동 대응", icon: "wand", grp: "관리" },
   // 설계 노트 is reference material, not an operating task: it sits at the end of 관리 instead of the top bar.
   { id: "notes", path: "/notes", label: "설계 노트", icon: "note", grp: "관리" },
 ] as const;
@@ -44,6 +45,7 @@ const PERMS = {
   approve: ["Owner", "Admin"],
   env: ["Owner", "Admin"],
   resources: ["Owner", "Admin"],
+  ops: ["Owner", "Admin"],
   admin: ["Owner"],
 } satisfies Record<string, Role[]>;
 export type Action = keyof typeof PERMS;
@@ -275,8 +277,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const role: Role = viewAs?.role ?? access.role ?? session?.me?.role ?? "Viewer";
   // 웹훅 came out of the registry page: whoever sees registries sees it.
   const canSee = useCallback(
-    (id: string) => id === "dashboard" || access.menus === null || access.menus.includes(id === "webhooks" ? "registries" : id),
-    [access],
+    (id: string) =>
+      id === "ops" // by role, not by group: it is about the whole of Wharfline
+        ? roleCan(role, "ops")
+        : id === "dashboard" || access.menus === null || access.menus.includes(id === "webhooks" ? "registries" : id),
+    [access, role],
   );
   const can = useCallback((action: Action) => roleCan(role, action), [role]);
 

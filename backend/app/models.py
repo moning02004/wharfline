@@ -141,7 +141,7 @@ class Host(Base):
 
     def to_dict(self) -> dict[str, Any]:
         info = self.agent_info or {}
-        return {"name": self.name, "ip": self.ip, "port": self.port, "user": self.ssh_user, "group": self.grp,
+        return {"id": self.id, "name": self.name, "ip": self.ip, "port": self.port, "user": self.ssh_user, "group": self.grp,
                 "hostKey": self.host_key, "fingerprint": self.host_fingerprint, "status": self.status,
                 "mode": "agent" if self.agent_id else ("pending" if self.status == "pending" else "ssh"),
                 "agent": {"version": self.agent_version, "seen": self.agent_seen, "hostname": info.get("hostname"),

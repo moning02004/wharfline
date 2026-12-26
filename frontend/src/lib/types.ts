@@ -66,6 +66,7 @@ export interface AgentInfo {
 }
 
 export interface Host {
+  id?: number;
   name: string;
   ip: string;
   port: number;
@@ -324,6 +325,10 @@ export interface Run {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: string | null;
+  /** What started it (null for runs from before this was kept). */
+  origin?: "manual" | "auto" | "retry" | "rollback" | null;
+  /** Why it failed (app/ops/failure.py) */
+  failure?: { kind: "before_change" | "change" | "partial" | "unknown" | "config"; step: string; hosts: string[] } | null;
 }
 
 export type RunEvent =
@@ -517,12 +522,77 @@ export interface Dashboard {
 
 /** One item of the dashboard's 알림 card. `run` opens that run's log; `to` is a page to fix it on. */
 export interface DashboardAlert {
-  kind: "hostKey" | "failed" | "approval" | "offline" | "tfa";
+  /** The last ones are open problems the loop found (app/ops): "host.offline", "deploy.slow", "image.missed", … */
+  kind: "hostKey" | "failed" | "approval" | "offline" | "tfa" | `${string}.${string}`;
   tone: "bad" | "warn" | "neutral";
   title: string;
   sub: string;
   run?: number;
   to?: string;
+  /** The server it is about: the page lists each server once. */
+  hostId?: number | null;
+}
+
+/** 관리 › 자동 대응 (app/ops) */
+export type OpsMode = "off" | "observe" | "on";
+export interface OpsRule {
+  key: string;
+  group: "notify" | "act";
+  title: string;
+  desc: string;
+  /** The rule with its numbers, in one line. */
+  summary: string;
+  mode: OpsMode;
+  modes: OpsMode[];
+  /** Turning it on needs a password check. */
+  sudo: boolean;
+  /** What to agree to before turning it on. */
+  warning?: string;
+  /** The jobs it works on (되돌리기: the ones with 실패 시 되돌리기 on). */
+  jobs?: { name: string; protected: boolean }[];
+  params: { key: string; label: string; value: number; default: number; min: number; max: number; unit: string }[];
+  /** How many decisions in the last 7 days, by state. */
+  week: Record<string, number>;
+  updatedBy: string | null;
+  updatedAt: number | null;
+}
+export interface OpsOverview {
+  rules: OpsRule[];
+  paused: { by: string; at: number | null; reason: string } | null;
+  forcedOff: boolean;
+  channels: string[];
+  health: { enabled: boolean; ok: boolean; at: number | null; failed: string[] };
+}
+export interface OpsEvent {
+  id: number;
+  kind: string;
+  severity: "bad" | "warn" | "info";
+  state: "watching" | "open" | "resolved";
+  title: string;
+  text: string;
+  jobId: string | null;
+  hostId: number | null;
+  runNo: number | null;
+  openedAt: number | null;
+  resolvedAt: number | null;
+  mutedUntil: number | null;
+}
+export interface OpsActionRow {
+  id: number;
+  rule: string;
+  action: "notify" | "retry" | "rollback" | "deploy" | "pause_hook";
+  phase?: string | null;
+  state: "planned" | "running" | "waiting_approval" | "ok" | "failed" | "unknown" | "skipped" | "observed";
+  reason: string;
+  /** The conditions it looked at; ok null: it asks a person instead. */
+  checks: { label: string; ok: boolean | null; note?: string }[];
+  runNo: number | null;
+  createdAt: number;
+  event: OpsEvent | null;
+}
+export interface OpsActions {
+  items: OpsActionRow[];
+  more: boolean;
 }
 
 export type NotifyChannel = "ntfy" | "slack" | "discord";

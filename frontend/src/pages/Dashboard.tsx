@@ -10,13 +10,16 @@ import { MoreMenu } from "../components/Menu";
 import { AddJobModal, DeployState, useJobActions } from "./Jobs";
 import { Button, Byline, Card, CardHeader, Chip, Loading, StatusPill, TableWrap, cx } from "../components/ui";
 
-const ALERT_ICON: Record<DashboardAlert["kind"], IconName> = {
+const ALERT_ICON: Record<string, IconName> = {
   hostKey: "alert",
   failed: "x",
   approval: "lock",
   offline: "server",
   tfa: "shield",
 };
+/** Problems the loop found (app/ops), by what they are about. */
+const alertIcon = (kind: string): IconName =>
+  ALERT_ICON[kind] ?? ({ host: "server", system: "server", container: "box", deploy: "rocket", image: "box", notify: "bell", cert: "shield" } as Record<string, IconName>)[kind.split(".")[0]] ?? "alert";
 
 /** The same three colors as everywhere: red needs fixing, amber needs a look, gray is a suggestion. */
 const ALERT_TONE: Record<DashboardAlert["tone"], string> = {
@@ -60,6 +63,10 @@ export default function Dashboard() {
     g.hosts.push(h);
     byReason.set(st.label, g);
   }
+  // The loop's 연결 끊김 is about the same servers: one line each, which says that people were told.
+  const lost = new Map(data.alerts.filter((a) => a.kind === "host.offline" && a.hostId).map((a) => [a.hostId, a]));
+  const listed = new Set(servers.filter((h) => !hostState(h).ok).map((h) => h.id));
+  const told = (hs: Host[]) => (hs.some((h) => h.id && lost.get(h.id)?.sub.endsWith("알림 보냄")) ? " · 알림 보냄" : "");
   const serverAlerts: DashboardAlert[] = [...byReason].map(([label, g]) => ({
     kind: label === "호스트 키 확인 필요" ? "hostKey" : "offline",
     tone: g.tone === "bad" ? "bad" : "warn",
@@ -67,10 +74,10 @@ export default function Dashboard() {
     sub:
       (g.hosts.length === 1
         ? `${g.hosts[0].inv} · ${g.hosts[0].ip}`
-        : `${g.hosts.slice(0, 4).map((h) => h.name).join(", ")}${g.hosts.length > 4 ? ` 외 ${g.hosts.length - 4}대` : ""}`) + ` · ${g.detail}`,
+        : `${g.hosts.slice(0, 4).map((h) => h.name).join(", ")}${g.hosts.length > 4 ? ` 외 ${g.hosts.length - 4}대` : ""}`) + ` · ${g.detail}${told(g.hosts)}`,
     to: "/inventory",
   }));
-  const apiAlerts = data.alerts.filter((a) => !(a.kind === "hostKey" || a.kind === "offline"));
+  const apiAlerts = data.alerts.filter((a) => !(a.kind === "hostKey" || a.kind === "offline" || (a.kind === "host.offline" && a.hostId && listed.has(a.hostId))));
   // A job whose last deploy failed is a problem even when the server's alert list left it out (it only looks back a few days).
   const failedAlerts = new Set(apiAlerts.filter((a) => a.kind === "failed").map((a) => a.title));
   const alerts: DashboardAlert[] = [
@@ -158,7 +165,7 @@ export default function Dashboard() {
             return (
               <div key={`${a.kind}-${a.run ?? a.title}`} className="flex items-center gap-3.5 px-5 py-3 border-b border-line last:border-b-0 min-w-0">
                 <span className={cx("grid place-items-center size-8 rounded-full flex-none", ALERT_TONE[a.tone])}>
-                  <Icon name={ALERT_ICON[a.kind]} className="size-4" />
+                  <Icon name={alertIcon(a.kind)} className="size-4" />
                 </span>
                 <div className="flex-1 min-w-0">
                   <button type="button" className="block max-w-full text-left font-semibold text-[14px] truncate hover:underline" onClick={open}>
