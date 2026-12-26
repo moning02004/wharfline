@@ -29,6 +29,8 @@ from . import notify
 from . import models as m
 from . import store as s
 from .db import SessionLocal
+from .ops import events as ops_events
+from .ops import jobconfig, loop as ops_loop
 
 Line = tuple[str, str]  # (css class, text)
 
@@ -343,18 +345,22 @@ async def _play(no: int, steps: list[dict]) -> None:
         if run["cancelled"]:
             return
         _emit(no, {"t": "step", "i": i, "state": "bad" if step.get("fail") else "ok", "d": f"{time.time() - step_t0:.1f}s"})
-    _finish(no, "bad" if any(st.get("fail") for st in steps) else "ok")
+    bad = next((st["name"] for st in steps if st.get("fail")), None)
+    _finish(no, "bad" if bad else "ok", {"kind": "change", "step": bad, "hosts": []} if bad else None)
 
 
-def _finish(no: int, status: str) -> None:
+def _finish(no: int, status: str, failure: dict[str, Any] | None = None) -> None:
+    """`failure`: why it failed (ops/failure.py)."""
     run = live[no]
     if run["done"]:
         return
-    d = fmt_duration(time.time() - run["t0"])
+    now = time.time()
+    d = fmt_duration(now - run["t0"])
     run["done"] = True
     _emit(no, {"t": "done", "status": status, "duration": d})
     with SessionLocal() as db:
-        db.execute(update(m.Run).where(m.Run.no == no).values(status=status, duration=d, time="방금", log=list(run["events"])))
+        db.execute(update(m.Run).where(m.Run.no == no).values(status=status, duration=d, time="방금", log=list(run["events"]),
+                                                                  finished_at=now, failure=failure))
         job = db.get(m.Job, run["job_id"])
         if job:
             job.last_status, job.last_time, job.last_duration, job.last_at = status, "방금", d, time.time()
@@ -365,8 +371,12 @@ def _finish(no: int, status: str) -> None:
         action = "배포 취소" if status == "cancel" else "배포 실행"
         result = "ok" if status == "ok" else "warn" if status == "cancel" else "bad"
         s.log_act(db, action, f"{run['job_name']} #{no} · {run['tag']}", result)
+        rec = db.get(m.Run, no)
+        if rec:
+            ops_events.run_ended(db, rec)
         db.commit()
         notify.notify_run(db, no, status)  # queued for a background thread; never raises
+    ops_loop.wake()
 
 
 def run_groups(db: Session, rec: m.Run, job: dict) -> list[str]:
@@ -405,8 +415,9 @@ def mark_job(db: Session, job_id: str, status: str) -> None:
 
 def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str,
                status: str = "run", requested_by: str | None = None, extra_tags: dict[str, str] | None = None,
-               build_id: int | None = None, builds: list[dict[str, Any]] | None = None) -> m.Run:
-    """Add the run row (not committed). Tags are pinned now, so an approval later deploys what was asked for."""
+               build_id: int | None = None, builds: list[dict[str, Any]] | None = None, origin: str = "manual") -> m.Run:
+    """Add the run row (not committed). Tags are pinned now, so an approval later deploys what was asked for.
+    `origin`: what started it (manual | auto | retry | rollback); `trigger` is the words shown for it."""
     no = db.scalar(select(m.run_no_seq.next_value()))
     tag = s.resolve_tag(s.image_of(db, job), requested_tag) if job.get("image") else "-"
     extras = pin_extra_tags(db, job, extra_tags)
@@ -415,7 +426,8 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
                   else [st["name"] for st in build_script(db, job, groups, no, tag, trigger)])
     rec = m.Run(no=no, job=job["name"], job_id=job["id"], target=s.target_label(groups, s.inv_of(db, job)), tag=tag,
                 status=status, by=s.actor_name(db), trigger=trigger, time="방금", started_at=time.time(), duration="-", steps=step_names,
-                requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"), build_id=build_id)
+                requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"), build_id=build_id,
+                origin=origin)
     db.add(rec)
     if status != "queued":  # a queued run waits behind one the job list already shows as running
         mark_job(db, job["id"], status)
@@ -439,6 +451,8 @@ def launch(db: Session, rec: m.Run, job: dict, groups: list[str], requested_tag:
         plan.trigger = rec.trigger
         step_names = plan.steps
     rec.status, rec.time, rec.steps, rec.started_at = "run", "방금", step_names, time.time()
+    if row := db.get(m.Job, job["id"]):
+        rec.config = jobconfig.of(db, row)
     mark_job(db, job["id"], "run")
     db.commit()
 
@@ -569,9 +583,9 @@ async def _auto_after(job_id: str) -> None:
             s.log_act(db, "배포 승인 필요", f"{job.name} · 저장소 파일이 바뀌어 확인이 필요해요", "warn")
             trigger = f"{trigger} · 저장소 파일 바뀜"
         if job.protected or ask:
-            request_approval(db, j, j["targets"], main, trigger, None, extra_tags=p["extra"], build_id=p.get("build"), builds=builds)
+            request_approval(db, j, j["targets"], main, trigger, None, extra_tags=p["extra"], build_id=p.get("build"), builds=builds, origin="auto")
         else:
-            start_run(db, j, j["targets"], main, trigger, extra_tags=p["extra"], build_id=p.get("build"), builds=builds)
+            start_run(db, j, j["targets"], main, trigger, extra_tags=p["extra"], build_id=p.get("build"), builds=builds, origin="auto")
 
 
 async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, extra: dict[str, str]) -> list[str]:
@@ -590,11 +604,12 @@ async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, ext
 
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,
-              extra_tags: dict[str, str] | None = None, build_id: int | None = None, builds: list[dict[str, Any]] | None = None) -> dict:
+              extra_tags: dict[str, str] | None = None, build_id: int | None = None, builds: list[dict[str, Any]] | None = None,
+              origin: str = "manual") -> dict:
     """Start a run now, or queue it: behind the job's run playing now, or until one of the RUN_CAPACITY slots frees. Commits."""
     ahead = waits_for(db, job)
     rec = create_run(db, job, groups, requested_tag, trigger, status="queued" if ahead is not None else "run", requested_by=requested_by,
-                     extra_tags=extra_tags, build_id=build_id, builds=builds)
+                     extra_tags=extra_tags, build_id=build_id, builds=builds, origin=origin)
     if ahead is not None:
         return enqueue(db, rec, ahead, requested_tag)
     return launch(db, rec, job, groups, requested_tag)
@@ -700,6 +715,9 @@ async def _wait_turn(no: int, requested_tag: str | None = None, note: str | None
                     rec.status, rec.time = "bad", "방금"
                     rec.log = [{"t": "line", "c": "r", "text": f"✘ 대기 중이던 배포를 시작하지 못했어요: {type(e).__name__}: {e}", "ts": s.now_hms()},
                                {"t": "done", "status": "bad", "duration": "-"}]
+                    rec.finished_at, rec.failure = time.time(), {"kind": "config", "step": "준비", "hosts": []}
+                    mark_job(db, rec.job_id, "bad")
+                    ops_events.run_ended(db, rec)
                     db.commit()
             return
 
@@ -724,10 +742,10 @@ def resume_queued() -> None:
 
 def request_approval(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None,
                      extra_tags: dict[str, str] | None = None, build_id: int | None = None,
-                     builds: list[dict[str, Any]] | None = None) -> dict:
+                     builds: list[dict[str, Any]] | None = None, origin: str = "manual") -> dict:
     """A protected job asked to run without the right to: a run waiting for an Owner/Admin. Commits."""
     rec = create_run(db, job, groups, requested_tag, trigger, status="approval", requested_by=requested_by, extra_tags=extra_tags,
-                     build_id=build_id, builds=builds)
+                     build_id=build_id, builds=builds, origin=origin)
     s.log_act(db, "배포 승인 요청", f"{job['name']} #{rec.no} · {rec.tag}", "warn")
     db.commit()
     notify.notify_run(db, rec.no, "approval")
@@ -749,8 +767,18 @@ def cancel_run(no: int, by: str) -> bool:
 
 
 def mark_interrupted(db: Session) -> None:
-    """Runs left as "run" by a previous process can never finish; mark them failed."""
-    db.execute(update(m.Run).where(m.Run.status == "run").values(status="bad", time="중단됨"))
+    """Runs left as "run" by a previous process can never finish here; mark them failed and say so (ops_events). What
+    their servers were doing may still go on: the agents work by themselves."""
+    now = time.time()
+    for rec in db.scalars(select(m.Run).where(m.Run.status == "run").order_by(m.Run.no)).all():
+        rec.status, rec.time, rec.finished_at = "bad", "중단됨", now
+        rec.failure = {"kind": "unknown", "step": "", "hosts": []}
+        rec.log = rec.log or [{"t": "line", "c": "r", "text": "✘ Wharfline이 다시 시작돼서 이 배포를 끝까지 지켜보지 못했어요. "
+                                                              "서버에서는 계속 진행 중일 수 있으니 서버 상태를 확인해 주세요.", "ts": s.now_hms()},
+                              {"t": "done", "status": "bad", "duration": "-"}]
+        mark_job(db, rec.job_id, "bad")
+        ops_events.report(db, ops_events.interrupted(rec), now)
+        s.log_act(db, "배포 중단", f"{rec.job} #{rec.no} · Wharfline 다시 시작", "bad")
     db.commit()
 
 

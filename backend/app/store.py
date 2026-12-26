@@ -182,7 +182,8 @@ def repo_allowed(scope: set[str] | None, repo: str | None) -> bool:
 #   approve      approve or reject a run waiting for approval
 #   env          see and change environment variable values
 #   resources    keys, inventory, servers, registries, images, Git integration settings
-#   admin        members, groups, security policy
+#   admin        members, groups, security policy, the 자동 대응 rules
+#   ops          see 자동 대응 (rules, what they did) and stop it all; changing a rule or starting it again is admin
 PERMS: dict[str, set[str]] = {
     "run": {"Owner", "Admin", "Deployer"},
     "run_protected": {"Owner", "Admin"},
@@ -191,6 +192,7 @@ PERMS: dict[str, set[str]] = {
     "approve": {"Owner", "Admin"},
     "env": {"Owner", "Admin"},
     "resources": {"Owner", "Admin"},
+    "ops": {"Owner", "Admin"},
     "admin": {"Owner"},
 }
 

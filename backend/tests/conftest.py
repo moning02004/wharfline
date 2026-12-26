@@ -22,6 +22,7 @@ os.environ["DATABASE_URL"] = urlunsplit(_base._replace(path=f"/{TEST_DB}"))
 os.environ["WHARFLINE_SSH_SIMULATE"] = "1"
 os.environ["WHARFLINE_AGENT_URL"] = "https://deploy.test"  # where agents reach Wharfline (routers/agent.agent_url)
 os.environ["WHARFLINE_AUTO_DELAY"] = "0"  # auto-deploys start right away (they batch pushes for 20s otherwise)  # no reachable SSH servers in tests (see app/sshcheck.py)
+os.environ["WHARFLINE_OPS_LOOP"] = "0"  # tests go round by hand: app.ops.loop.tick()
 ADMIN_URL = urlunsplit(_base._replace(path="/postgres"))
 
 

@@ -44,6 +44,7 @@ from . import playinspect
 from . import store as s
 from .agenthub import HUB, AgentError
 from .db import SessionLocal
+from .ops.failure import Tracker
 
 Line = tuple[str, str]
 
@@ -126,6 +127,7 @@ class Plan:
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
     pins: list[dict[str, Any]] = field(default_factory=list)
+    track: Tracker = field(default_factory=Tracker)  # what happened to each server, to tell the kinds of failure apart
 
 
 def _registry_rows(db: Session, job: dict) -> list[m.Registry]:
@@ -637,6 +639,7 @@ class Out:
         d = f"{time.time() - self.t0:.1f}s"
         self.runner._emit(self.plan.no, {"t": "step", "i": i, "state": "ok" if ok else "bad", "d": d})
         if not ok:
+            self.plan.track.at(name)
             self.failed = True
 
 
@@ -726,12 +729,21 @@ async def connect_agents(plan: Plan, out: Out) -> list[Target]:
         if not online:
             out.line("r", f"unreachable: [{t.name}] 에이전트가 {int(AGENT_WAIT)}초 안에 연결되지 않았어요. "
                           "서버가 켜져 있는지, 서버에서 `docker ps`로 wharfline-agent가 도는지 확인해 주세요.")
+            plan.track.missing.add(t.name)
             continue
         out.line("g", f"ok: [{t.name}] 에이전트 연결됨 · 서버 계정 {t.user}")
         ok.append(t)
     for name, reason in plan.skipped:
         out.line("y", f"skipping: [{name}] {reason}")
     return ok
+
+
+class StepLost(ValueError):
+    """A command ended without an exit code of its own (the agent failed or refused, a signal): it may have done part of its work."""
+
+
+class WriteRefused(ValueError):
+    """The server wouldn't take a file: outside the allowed folders, or no permission there."""
 
 
 class AgentConn:
@@ -748,7 +760,7 @@ class AgentConn:
 
         r = await HUB.call(self.t.id, {"op": "exec", "user": self.t.user, "cmd": command, "stdin": stdin}, timeout, on_line)
         if r.get("error"):
-            raise ValueError(r["error"])
+            raise StepLost(r["error"])
         return int(r.get("rc", 255))
 
     async def write(self, files: list[tuple[str, str, int]]) -> None:
@@ -756,7 +768,7 @@ class AgentConn:
         payload = [{"path": p, "content": agentproto.b64(c.encode()), "mode": mode} for p, c, mode in files]
         r = await HUB.call(self.t.id, {"op": "write", "user": self.t.user, "files": payload}, 300)
         if not r.get("ok"):
-            raise ValueError(r.get("error") or "파일을 쓰지 못했어요")
+            raise WriteRefused(r.get("error") or "파일을 쓰지 못했어요")
 
 
 def _stored_digest(ref: str, tag: str) -> str:
@@ -864,8 +876,10 @@ async def execute(plan: Plan) -> None:
             out.line(cls, text)
         if plan.error:
             out.line("r", f"✘ {plan.error}")
+            plan.track.config = True
             out.end("준비", False)
         elif not await pin_images(plan, out):
+            plan.track.config = True
             out.end("준비", False)
         else:
             out.end("준비")
@@ -875,10 +889,11 @@ async def execute(plan: Plan) -> None:
         status = "cancel"
     except Exception as e:  # noqa: BLE001 - any runner bug must still end the run
         out.line("r", f"✘ 실행기 오류: {type(e).__name__}: {e}")
+        plan.track.broken = True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if status != "cancel":
-            runner._finish(plan.no, status)
+            runner._finish(plan.no, status, plan.track.result() if status == "bad" else None)
 
 
 # ---------- git ----------
@@ -1132,6 +1147,7 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
             extra[".wharfline/app.env"] = env_file_text(plan.env_vars, style, plan.env_text)
         except ValueError as e:
             out.line("r", f"✘ {e}")
+            plan.track.config = True
             out.end("플레이북 실행", False)
             return False
         xv["env_src"] = f"{RUNDIR}/.wharfline/app.env"
@@ -1144,6 +1160,7 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
     bundle = pack(src, extra)
     if len(bundle) > MAX_BUNDLE:
         out.line("r", f"✘ 플레이북 폴더가 너무 커요 ({len(bundle) // (1024 * 1024)}MB). 32MB 이하로 줄여 주세요.")
+        plan.track.config = True
         out.end("플레이북 실행", False)
         return False
     out.line("", f"$ ansible-playbook {plan.book} -i <이 서버> {shown_vars(plan, xv)}   # 각 서버의 에이전트가 자기 서버에 실행")
@@ -1159,13 +1176,16 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
 
         op = {"op": "playbook", "user": t.user, "bundle": bundle64, "book": plan.book, "vars": variables,
               "inventory": inventory([t], wanted), "limit": inventory_name(t.name)}
+        plan.track.changed.add(t.name)
         try:
             r = await HUB.call(t.id, op, STEP_TIMEOUT, on_line)
         except AgentError as e:
             out.line("r", f"failed: [{t.name}] {e}")
+            plan.track.lost.add(t.name)
             return t, 255, said
         if r.get("error"):
             out.line("r", f"failed: [{t.name}] {r['error']}")
+            plan.track.lost.add(t.name)
             return t, 255, said
         if r.get("artifactError"):
             out.line("y", f"[{t.name}] {r['artifactError']}")
@@ -1177,7 +1197,16 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
     failed = [t for t, rc, _ in results if rc != 0]
     # Exit code 0 with no host in the recap: every play was "skipping: no hosts matched". Nothing was deployed.
     nowhere = [t for t, rc, said in results if rc == 0 and not any(re.search(r"\bok=\d+", line) for line in said)]
+    for t, rc, _ in results:
+        if t.name in plan.track.lost:
+            continue
+        if rc < 0 or rc == 4:  # stopped by a signal, or ansible lost the server on the way
+            plan.track.lost.add(t.name)
+        elif rc != 0:
+            plan.track.failed.add(t.name)
     for t in nowhere:
+        plan.track.changed.discard(t.name)
+        plan.track.refused.add(t.name)
         out.line("r", f"✘ [{t.name}] 플레이북이 실행되지 않았어요 (no hosts matched). 플레이북의 hosts: 가 고른 서버를 가리키는지 확인해 주세요.")
     for hint in sudo_hint([line for _, _, said in results for line in said], alive):
         out.line("y", hint)
@@ -1285,15 +1314,22 @@ async def _run_script(plan: Plan, out: Out) -> bool:
         out.start(step)
         out.line("h", f"TASK [{title}] " + "*" * max(4, 40 - len(title)))
 
-    async def each(name: str, fn) -> bool:
-        """Run fn(target, conn) on every live server at once; a server that fails is dropped. Ends the step."""
+    async def each(name: str, fn, deploys: bool = False) -> bool:
+        """Run fn(target, conn) on every live server at once; a server that fails is dropped. Ends the step.
+        `deploys`: the step may change what runs there (the ones before only put files and logins in place)."""
         nonlocal alive, failed_at
         targets = list(alive)
 
         async def one(t: Target):
+            if deploys:
+                plan.track.changed.add(t.name)
             try:
                 return t, await fn(t, conns[t.name]), None
             except (OSError, AgentError, ValueError) as e:
+                if deploys:
+                    (plan.track.lost if isinstance(e, AgentError | StepLost) else plan.track.failed).add(t.name)
+                else:
+                    (plan.track.refused if isinstance(e, WriteRefused) else plan.track.before).add(t.name)
                 return t, False, str(e) or type(e).__name__
 
         results = await asyncio.gather(*(one(t) for t in targets))
@@ -1394,11 +1430,13 @@ async def _run_script(plan: Plan, out: Out) -> bool:
 
             async def step(t, conn, body=body):
                 rc = await conn.run(out, SHELL, stdin=body)
+                if rc < 0:
+                    raise StepLost(f"exit {rc} · 명령이 중간에 멈췄어요")
                 if rc != 0:
                     raise ValueError(f"exit {rc}")
                 return True
 
-            await each(st["name"], step)
+            await each(st["name"], step, deploys=True)
 
         out.start("마무리")
         if plan.registries:

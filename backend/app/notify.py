@@ -35,6 +35,7 @@ CHANNELS = ("ntfy", "slack", "discord")
 SECRET_KEYS = ("ntfyToken", "slackUrl", "discordUrl")
 EVENTS = ("ok", "bad", "cancel", "approval")
 AUTO_TRIGGER = "새 이미지 push"
+PROBLEM = ("alert", "warn", "recovered")  # app/ops: problems outside a run; they carry their own words
 TIMEOUT = 5.0
 TOPIC_RE = re.compile(r"^[-_A-Za-z0-9]{1,64}$")
 
@@ -48,10 +49,12 @@ DEFAULTS: dict[str, Any] = {
 }
 
 LABEL = {"ok": "배포 성공", "bad": "배포 실패", "cancel": "배포 취소", "approval": "승인 대기"}
-EMOJI = {"ok": "✅", "bad": "❌", "cancel": "⏹️", "approval": "⏳"}
-NTFY_TAG = {"ok": "white_check_mark", "bad": "x", "cancel": "stop_button", "approval": "hourglass"}
-NTFY_PRIORITY = {"ok": 3, "bad": 4, "cancel": 3, "approval": 4}  # 4 = high
-DISCORD_COLOR = {"ok": 0x2DA44E, "bad": 0xCF222E, "cancel": 0x8C959F, "approval": 0xBF8700}
+EMOJI = {"ok": "✅", "bad": "❌", "cancel": "⏹️", "approval": "⏳", "alert": "🚨", "warn": "⚠️", "recovered": "✅"}
+NTFY_TAG = {"ok": "white_check_mark", "bad": "x", "cancel": "stop_button", "approval": "hourglass",
+            "alert": "rotating_light", "warn": "warning", "recovered": "white_check_mark"}
+NTFY_PRIORITY = {"ok": 3, "bad": 4, "cancel": 3, "approval": 4, "alert": 4, "warn": 3, "recovered": 3}  # 4 = high
+DISCORD_COLOR = {"ok": 0x2DA44E, "bad": 0xCF222E, "cancel": 0x8C959F, "approval": 0xBF8700,
+                 "alert": 0xCF222E, "warn": 0xBF8700, "recovered": 0x2DA44E}
 
 
 # ---------- settings ----------
@@ -106,7 +109,7 @@ def run_event(rec: m.Run, event: str) -> dict[str, Any]:
     """What a message needs to know about a run."""
     return {"event": event, "no": rec.no, "job": rec.job, "tag": rec.tag, "extra": dict(rec.extra_tags or {}),
             "duration": rec.duration, "trigger": rec.trigger, "by": None if rec.by == "시스템" else rec.by,
-            "target": rec.target}
+            "target": rec.target, "origin": rec.origin}
 
 
 def run_url(base: str, no: int) -> str:
@@ -118,6 +121,9 @@ def run_url(base: str, no: int) -> str:
 def message(ev: dict[str, Any], base: str) -> dict[str, Any]:
     """Title, body lines and link shared by every channel."""
     e = ev["event"]
+    if e in PROBLEM:
+        return {"title": f"{EMOJI[e]} {ev['title']}", "lines": [x for x in ev["lines"] if x],
+                "url": f"{base.rstrip('/')}{ev.get('path') or '/'}" if base else "", "linkText": "Wharfline에서 보기"}
     title = f"{EMOJI[e]} {LABEL[e]} · {ev['job']}"
     lines: list[str] = []
     versions = [] if ev.get("tag") in (None, "", "-") else [ev["tag"]]
@@ -186,7 +192,7 @@ def requests_for(cfg: dict, secrets: dict, ev: dict, only: str | None = None) ->
 def wanted(cfg: dict, ev: dict) -> bool:
     if not cfg["events"].get(ev["event"]):
         return False
-    return not cfg["autoOnly"] or ev.get("trigger") == AUTO_TRIGGER
+    return not cfg["autoOnly"] or ev.get("origin") == "auto" or ev.get("trigger") == AUTO_TRIGGER
 
 
 # ---------- sending ----------
@@ -229,7 +235,7 @@ def record(channel: str, error: str | None) -> None:
     try:
         with SessionLocal() as db:
             prev = status(db).get(channel) or {}
-            entry = {**prev, "at": time.time(), "ok": error is None}
+            entry = {**prev, "at": time.time(), "ok": error is None, "fails": int(prev.get("fails") or 0) + 1 if error else 0}
             if error:
                 entry |= {"error": error, "errorAt": time.time()}
             s.set_setting(db, STATUS_SETTING, **{channel: entry})
@@ -238,12 +244,27 @@ def record(channel: str, error: str | None) -> None:
         log.exception("could not record notification status")
 
 
-def _deliver(reqs: list[tuple[str, str, dict, dict]]) -> None:
+def _deliver(reqs: list[tuple[str, str, dict, dict]]) -> dict[str, str | None]:
+    """Post each and note how it went. Returns {channel: error or None}."""
+    out: dict[str, str | None] = {}
     for channel, url, body, headers in reqs:
         err = send_one(channel, url, body, headers)
         if err:
             log.warning("notification to %s failed: %s", channel, err)
         record(channel, err)
+        out[channel] = err
+    return out
+
+
+def send_problem(db: Session, event: str, title: str, lines: list[str], path: str = "/") -> dict[str, str | None]:
+    """Tell every channel that is on about an operating problem and wait for the answers: {channel: error or None},
+    {} when no channel is on. For a background thread; what to tell is chosen by the rules (app/ops), not by `events`."""
+    cfg = config(db)
+    if not any(cfg[ch]["on"] for ch in CHANNELS):
+        return {}
+    reqs = requests_for(cfg, load_secrets(db), {"event": event, "title": title, "lines": lines, "path": path})
+    db.rollback()  # nothing to write; don't hold a transaction while waiting for the network
+    return _pool.submit(_deliver, reqs).result() if reqs else {}
 
 
 def notify(db: Session, ev: dict[str, Any]) -> None:

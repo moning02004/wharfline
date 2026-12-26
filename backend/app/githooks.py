@@ -62,6 +62,7 @@ def tag_matches(rule: str, tag: str) -> bool:
         except re.error:
             return False
     return bool(RELEASE_TAG.match(tag))  # "v", the default
+PUSHED = "방금"  # ImageTag.pushed of a tag a Git host told us about; ones someone registered say otherwise
 PROVIDERS = ("gitea", "github", "gitlab")
 PROVIDER_NAMES = {"gitea": "Gitea", "github": "GitHub", "gitlab": "GitLab"}
 
@@ -487,7 +488,7 @@ def record_tag(db: Session, images: list[m.Image], tag: str, source: tuple[str, 
     for img in images:
         if any(t.name == tag for t in img.tags):
             continue
-        img.tags.append(m.ImageTag(name=tag, digest="", pushed="방금", pushed_at=time.time()))
+        img.tags.append(m.ImageTag(name=tag, digest="", pushed=PUSHED, pushed_at=time.time()))
         s.log_act(db, "새 이미지 태그", f"{img.ref}:{tag}")
         # The repo the event names, else (it has no build, say the package sits in another repo) the one jobs name.
         sources = [x for x in dict.fromkeys((source, _repo_building(db, img.ref))) if x]

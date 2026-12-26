@@ -29,6 +29,8 @@ from .. import runner
 from .. import store as s
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
+from ..ops import failure
+from . import ops as ops_routes
 from .envs import plain_text, replace_vars, vars_from
 
 router = APIRouter(prefix="/api", tags=["deploy"], dependencies=[Depends(require_login)])
@@ -131,6 +133,19 @@ def ago(ts: float) -> str:
     return f"{int(sec // 86400)}일 전"
 
 
+def problem_alerts(db: Session, who: m.Member | None, shown: set[str]) -> list[dict]:
+    """The open problems (app/ops) the lines above don't tell already. `shown`: "run:<no>" and "host:<id>" with a line of their own."""
+    out = []
+    for e in ops_routes.open_events(db, who):
+        if e.kind in ("deploy.failed", "deploy.interrupted") or (e.run_no and f"run:{e.run_no}" in shown) or (e.host_id and f"host:{e.host_id}" in shown):
+            continue
+        told = db.scalar(select(m.OpsAction.id).where(m.OpsAction.event_id == e.id, m.OpsAction.action == "notify", m.OpsAction.state == "ok").limit(1))
+        out.append({"kind": e.kind, "tone": "bad" if e.severity == "bad" else "warn", "title": e.title, "hostId": e.host_id, "eventId": e.id,
+                    "sub": " · ".join(x for x in ((e.detail or {}).get("text", ""), "알림 보냄" if told else "") if x),
+                    **({"run": e.run_no} if e.run_no else {"to": f"/jobs/{e.job_id}" if e.job_id else "/inventory" if e.host_id or e.kind == "system.network" else "/notify"})})
+    return out
+
+
 def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], names: dict[str, str]) -> list[dict]:
     """What the viewer should look at now, most serious first.
 
@@ -145,7 +160,7 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
         for h in hosts:
             if h.host_key == "changed":
                 out.append({"kind": "hostKey", "tone": "bad", "title": f"{h.name} 호스트 키가 바뀌었어요",
-                            "sub": f"{h.inventory.name} · {h.ip} · 확인 전까지 배포가 막혀요", "to": "/inventory"})
+                            "sub": f"{h.inventory.name} · {h.ip} · 확인 전까지 배포가 막혀요", "to": "/inventory", "hostId": h.id})
 
     if sees("jobs") or sees("runs"):
         jobs = {j.id for j in all_jobs(db, who)}
@@ -160,8 +175,9 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
             if r.status == "bad":
                 tags = [r.tag] if r.tag and r.tag != "-" else []
                 tags += [f"{k} {v}" for k, v in (r.extra_tags or {}).items()]
+                why = failure.LABELS.get((r.failure or {}).get("kind", ""), "")
                 out.append({"kind": "failed", "tone": "bad", "title": f"{r.job} 배포 실패",
-                            "sub": " · ".join([f"#{r.no}", *tags, ago(r.started_at or 0)]), "run": r.no})
+                            "sub": " · ".join(x for x in [f"#{r.no}", *tags, ago(r.started_at or 0), why] if x), "run": r.no})
 
     if s.can(who, "approve"):
         for r in db.scalars(select(m.Run).where(m.Run.status == "approval").order_by(m.Run.no)):
@@ -180,6 +196,10 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
             else:
                 title, sub = f"{inv} 서버 {len(hs)}대 응답 없음", f"{', '.join(h.name for h in hs)} · 배포에서 빠져요"
             out.append({"kind": "offline", "tone": "warn", "title": title, "sub": sub, "to": "/inventory"})
+
+    shown = {f"run:{a['run']}" for a in out if a.get("run")} | {f"host:{a['hostId']}" for a in out if a.get("hostId")}
+    problems = problem_alerts(db, who, shown | {f"host:{h.id}" for h in hosts if h.status == "off"})
+    out = [a for a in out if a["tone"] == "bad"] + problems + [a for a in out if a["tone"] != "bad"]
 
     if s.can(who, "admin"):  # the Owner can require 2FA for everyone (보안 설정)
         members = list(db.scalars(select(m.Member)))
