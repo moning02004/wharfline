@@ -421,7 +421,8 @@ class Run(Base):
     time: Mapped[str] = mapped_column(String(64))
     duration: Mapped[str] = mapped_column(String(32))
     steps: Mapped[list[str] | None] = mapped_column(JSONB)
-    log: Mapped[list[dict] | None] = mapped_column(JSONB)  # masked events, saved when the run ends
+    # masked events, saved when the run ends. Read only when asked for (one run's log): lists of runs leave it alone.
+    log: Mapped[list[dict] | None] = mapped_column(JSONB, deferred=True)
     started_at: Mapped[float | None] = mapped_column(Float)
     # Approval of protected jobs: status "approval" until an Owner/Admin approves ("run") or rejects ("rejected").
     requested_by: Mapped[str | None] = mapped_column(String(255))  # member email; None for auto-deploy
