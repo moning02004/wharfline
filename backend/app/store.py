@@ -28,7 +28,7 @@ IMAGE_RE = re.compile(r"^[a-z0-9.-]+(:\d+)?(/[a-z0-9._-]+)+$")
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 PLAYBOOK_PATH_RE = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.ya?ml$")
 
-ROLES = ["Owner", "Admin", "Deployer", "Viewer"]
+ROLES = ["Owner", "Admin", "Operator", "Deployer", "Viewer"]
 
 # Menus a group can be given. The dashboard is always visible; Owners see everything.
 MENUS = ["jobs", "runs", "registries", "repos", "inventory", "keys", "envs", "activity", "members", "security", "notes"]
@@ -175,21 +175,23 @@ def repo_allowed(scope: set[str] | None, repo: str | None) -> bool:
 
 
 # What each role may do (docs/security-hardening.md, B). Seeing lists, runs and logs needs only a login.
-#   run          start a deploy job (a protected one needs an approval for Deployers), cancel a run
+#   run          start a deploy job (a protected one needs an approval for Operators and Deployers), cancel a run
 #   run_protected start a protected job without an approval
-#   job_create   make a deploy job (Deployers: protected on, auto-deploy off)
+#   job_create   make a deploy job (Operators and Deployers: protected on, auto-deploy off)
 #   job_edit     edit a deploy job; can_edit() decides which ones
 #   approve      approve or reject a run waiting for approval
-#   env          see and change environment variable values
+#   env          see environment variable values, and change a set as a whole
+#   env_write    put new values in without ever seeing the saved ones; can_edit_env() decides in which sets
 #   resources    keys, inventory, servers, registries, images, Git integration settings
 #   admin        members, groups, security policy
 PERMS: dict[str, set[str]] = {
-    "run": {"Owner", "Admin", "Deployer"},
+    "run": {"Owner", "Admin", "Operator", "Deployer"},
     "run_protected": {"Owner", "Admin"},
-    "job_create": {"Owner", "Admin", "Deployer"},
-    "job_edit": {"Owner", "Admin", "Deployer"},
+    "job_create": {"Owner", "Admin", "Operator", "Deployer"},
+    "job_edit": {"Owner", "Admin", "Operator", "Deployer"},
     "approve": {"Owner", "Admin"},
     "env": {"Owner", "Admin"},
+    "env_write": {"Owner", "Admin", "Operator"},
     "resources": {"Owner", "Admin"},
     "admin": {"Owner"},
 }
@@ -204,7 +206,15 @@ def can(member: m.Member | None, action: str) -> bool:
 
 def can_edit(member: m.Member | None, job: m.Job) -> bool:
     """Owner/Admin always; Viewer never; others if they made the job or are listed as an editor (directly or by group)."""
-    return member is not None and member.role != "Viewer" and can_see_job(member, job)
+    return can(member, "job_edit") and can_see_job(member, job)
+
+
+def can_edit_env(db: Session, member: m.Member | None, env: m.EnvSet) -> bool:
+    """Whether `member` may change this .env set. Owner/Admin: any set. An Operator: not one that a job hidden from
+    them also uses, since the change would reach that job's next deploy."""
+    if can(member, "env"):
+        return True
+    return can(member, "env_write") and all(can_see_job(member, j) for j in db.scalars(select(m.Job).where(m.Job.env == env.name)))
 
 
 def can_see_job(member: m.Member | None, job: m.Job) -> bool:
@@ -389,6 +399,43 @@ def parse_env_text(text: str) -> list[list[str]]:
     if len(text) > ENV_MAX_TEXT:
         raise HTTPException(400, f".env 텍스트가 너무 길어요 (최대 {ENV_MAX_TEXT // 1024}KB).")
     return [list(kv) for line in text.splitlines() if (kv := env_line(line))]
+
+
+def env_write_line(k: str, v: str, comment: str = "") -> str:
+    """KEY=value as env_line reads it back, quoted only when it has to be."""
+    from fastapi import HTTPException
+
+    tail = f" {comment}" if comment else ""
+    for raw in (v, f'"{v}"', f"'{v}'"):
+        line = f"{k}={raw}{tail}"
+        if len(line.splitlines()) == 1 and env_line(line) == (k, v) and env_comment(line) == comment:
+            return line
+    raise HTTPException(400, f"{k} 값은 .env 한 줄로 적을 수 없어요. 줄바꿈이나 따옴표를 확인해 주세요.")
+
+
+def patch_env(vars_: list[list[str]], text: str | None, put: list[list[str]], remove: list[str]) -> tuple[list[list[str]], str | None]:
+    """The set with some variables put in or removed. Every other value, comment and line stays exactly as it was."""
+    new, gone = dict(map(tuple, put)), set(remove)
+    out = [[k, new.get(k, v)] for k, v in vars_ if k not in gone]
+    have = {k for k, _ in vars_}
+    out += [[k, v] for k, v in put if k not in have]
+    if text is None:
+        return out, None
+    lines, done = [], set()
+    for line in text.splitlines(keepends=True):
+        kv = env_line(line)
+        if kv and kv[0] in gone:
+            continue
+        if kv and kv[0] in new:
+            end = line[len(line.rstrip("\r\n")):]
+            line = env_write_line(kv[0], new[kv[0]], env_comment(line)) + end
+            done.add(kv[0])
+        lines.append(line)
+    joined = "".join(lines)
+    rest = [env_write_line(k, v) + "\n" for k, v in put if k not in done]
+    if rest and joined and not joined.endswith("\n"):
+        joined += "\n"
+    return out, joined + "".join(rest)
 
 
 def validate_vars(vars_: list[list[str]]) -> None:

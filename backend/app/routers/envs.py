@@ -2,6 +2,9 @@
 
 Values are stored with envelope encryption and only leave the server as
 plaintext through /values, which needs a recent password re-check.
+
+Members with `env` see values and save a set as a whole. Members with only `env_write` (Operator) put in,
+replace or remove single variables (PATCH) and go back to an older version, without values ever being sent to them.
 """
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,17 +15,18 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from .. import store as s
 from ..db import get_db
-from ..deps import require, require_login, require_sudo
+from ..deps import require, require_login, require_sudo, viewer
 
 router = APIRouter(prefix="/api/envs", tags=["envs"], dependencies=[Depends(require_login)])
 
 
-def masked(db: Session, e: m.EnvSet) -> dict:
-    """Names only. Value lengths are not exposed either."""
+def masked(db: Session, e: m.EnvSet, who: m.Member | None) -> dict:
+    """Names only. Value lengths are not exposed either. `canEdit`: whether `who` may change the set."""
     return {
         "id": e.id, "name": e.name, "ver": e.ver, "updated": e.updated,
         "vars": [{"key": k} for k in e.var_names],
         "usedBy": list(db.scalars(select(m.Job.name).where(m.Job.env == e.name).order_by(m.Job.ord))),
+        "canEdit": s.can_edit_env(db, who, e),
     }
 
 
@@ -30,6 +34,14 @@ def get_env(db: Session, env_id: str) -> m.EnvSet:
     e = db.get(m.EnvSet, env_id)
     if not e:
         raise HTTPException(404, "환경 변수를 찾을 수 없어요.")
+    return e
+
+
+def writable_env(db: Session, env_id: str) -> m.EnvSet:
+    """The set, when the signed-in member may change it (never the X-View-As preview)."""
+    e = get_env(db, env_id)
+    if not s.can_edit_env(db, s.current_member(db), e):
+        raise HTTPException(403, "내가 볼 수 없는 작업도 함께 쓰는 세트라 고칠 수 없어요. Owner나 Admin에게 부탁해 주세요.")
     return e
 
 
@@ -54,8 +66,8 @@ def replace_vars(e: m.EnvSet, new_vars: list[list[str]], updated: str, text: str
 
 
 @router.get("")
-def list_envs(db: Session = Depends(get_db)):
-    return [masked(db, e) for e in db.scalars(select(m.EnvSet).order_by(m.EnvSet.ord))]
+def list_envs(db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    return [masked(db, e, who) for e in db.scalars(select(m.EnvSet).order_by(m.EnvSet.ord))]
 
 
 class EnvIn(BaseModel):
@@ -64,7 +76,7 @@ class EnvIn(BaseModel):
     text: str | None = None  # the .env as written; comments and blank lines are kept with it
 
 
-@router.post("", dependencies=[Depends(require("env"))])
+@router.post("", dependencies=[Depends(require("env_write"))])
 def create_env(body: EnvIn, db: Session = Depends(get_db)):
     name = body.name.strip()
     vars_ = vars_from(body.vars, body.text)
@@ -78,7 +90,7 @@ def create_env(body: EnvIn, db: Session = Depends(get_db)):
     db.add(e)
     s.log_act(db, "환경 변수 추가", name)
     db.commit()
-    return masked(db, e)
+    return masked(db, e, s.current_member(db))
 
 
 @router.get("/{env_id}/values", dependencies=[Depends(require("env")), Depends(require_sudo)])
@@ -130,7 +142,46 @@ def update_env(env_id: str, body: EnvUpdate, db: Session = Depends(get_db)):
     # Only variable names go to the activity log, never values.
     s.log_act(db, "환경 변수 수정", f"{e.name} v{e.ver} · {parts}")
     db.commit()
-    return masked(db, e)
+    return masked(db, e, s.current_member(db))
+
+
+class EnvPatch(BaseModel):
+    set: list[list[str]] = []  # [[KEY, new value]]: added, or put over the saved value
+    remove: list[str] = []
+
+
+@router.patch("/{env_id}", dependencies=[Depends(require("env_write")), Depends(require_sudo)])
+def patch_env(env_id: str, body: EnvPatch, db: Session = Depends(get_db)):
+    """Change single variables without seeing the saved values; the rest of the set stays as it was.
+
+    The answer doesn't tell whether a sent value equals the saved one (the history's diff can): a version is always made and
+    the names sent are always logged.
+    """
+    e = writable_env(db, env_id)
+    s.validate_vars(body.set)
+    names = {k for k, _ in body.set}
+    if not names and not body.remove:
+        raise HTTPException(400, "바꿀 변수를 하나 이상 넣어 주세요.")
+    have = set(e.var_names)
+    if missing := [k for k in body.remove if k not in have]:
+        raise HTTPException(400, f"{', '.join(missing)}은(는) 이 세트에 없어요.")
+    if both := names & set(body.remove):
+        raise HTTPException(400, f"{', '.join(sorted(both))}을(를) 바꾸면서 지울 수는 없어요.")
+    new_vars, new_text = s.patch_env(*e.get_payload(), body.set, body.remove)
+    if not new_vars:
+        raise HTTPException(400, "변수가 하나는 남아 있어야 해요.")
+    s.validate_vars(new_vars)
+    if new_text is not None and len(new_text) > s.ENV_MAX_TEXT:
+        raise HTTPException(400, f".env 텍스트가 너무 길어요 (최대 {s.ENV_MAX_TEXT // 1024}KB).")
+    replace_vars(e, new_vars, f"방금 · {s.actor_name(db)}", new_text)
+    parts = " / ".join(f"{label} {', '.join(ks)}" for label, ks in [
+        ("추가", [k for k, _ in body.set if k not in have]),
+        ("수정", [k for k, _ in body.set if k in have]),
+        ("삭제", body.remove),
+    ] if ks)
+    s.log_act(db, "환경 변수 수정", f"{e.name} v{e.ver} · {parts}")  # names only, never values
+    db.commit()
+    return masked(db, e, s.current_member(db))
 
 
 @router.get("/{env_id}/history")
@@ -154,9 +205,9 @@ class RestoreIn(BaseModel):
     ver: int
 
 
-@router.post("/{env_id}/restore", dependencies=[Depends(require("env")), Depends(require_sudo)])
+@router.post("/{env_id}/restore", dependencies=[Depends(require("env_write")), Depends(require_sudo)])
 def restore(env_id: str, body: RestoreIn, db: Session = Depends(get_db)):
-    e = get_env(db, env_id)
+    e = writable_env(db, env_id)
     src = next((v for v in e.versions if v.ver == body.ver), None)
     if not src:
         raise HTTPException(404, "그 버전을 찾을 수 없어요.")
@@ -164,4 +215,4 @@ def restore(env_id: str, body: RestoreIn, db: Session = Depends(get_db)):
     replace_vars(e, src_vars, f"방금 · {s.actor_name(db)} (v{body.ver}로 되돌림)", src_text)
     s.log_act(db, "환경 변수 되돌리기", f"{e.name} v{body.ver} 내용으로 v{e.ver} 생성", "warn")
     db.commit()
-    return masked(db, e)
+    return masked(db, e, s.current_member(db))

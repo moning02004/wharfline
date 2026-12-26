@@ -838,10 +838,10 @@ def save_secret_vars(db: Session, job_id: str, vars_: list[list[str]]) -> None:
 def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | None = Depends(build_scope),
                who: m.Member | None = Depends(viewer)):
     me = s.current_member(db)
-    if body.envMode == "paste" and not s.can(me, "env"):
+    if body.envMode == "paste" and not s.can(me, "env_write"):
         raise HTTPException(403, s.NO_PERM)  # pasting writes new .env values
     if not s.can(me, "run_protected"):
-        body.protected, body.hook, body.hookRule = True, False, "v"  # Deployers: protected on, auto-deploy off
+        body.protected, body.hook, body.hookRule = True, False, "v"  # Operators, Deployers: protected on, auto-deploy off
         body.buildRepos, body.autoDelay, body.sites = None, None, None
     name = check_name(db, body.name)
     check_target(db, body.inventory, body.targets)
@@ -901,10 +901,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job = seen_job(db, job_id, me)
     if not s.can_edit(me, job):  # the signed-in member, never the X-View-As preview
         raise HTTPException(403, NO_EDIT)
-    if body.envMode == "paste" and not s.can(me, "env"):
-        raise HTTPException(403, s.NO_PERM)  # pasting writes .env values
     if not s.can(me, "run_protected"):
-        body.protected, body.hook, body.hookRule = job.protected, job.hook, job.hook_rule  # Deployers can't change 운영 보호 or 자동 배포
+        body.protected, body.hook, body.hookRule = job.protected, job.hook, job.hook_rule  # Operators and Deployers can't change 운영 보호 or 자동 배포
         body.autoDelay = job.auto_delay
         body.buildRepos = None  # nor where auto-deploys come from
         body.sites = None  # nor which domains the servers' proxy routes to it
@@ -914,6 +912,9 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
 
     # Pasting over the job's current set overwrites secrets: that needs a recent password re-check.
     current_set = db.scalar(select(m.EnvSet).where(m.EnvSet.name == job.env)) if job.env else None
+    # It also replaces the whole set, so it takes someone who may see it; Operators change single variables (PATCH /envs).
+    if body.envMode == "paste" and not s.can(me, "env" if current_set else "env_write"):
+        raise HTTPException(403, s.NO_PERM)
     if body.envMode == "paste" and current_set and not s.sudo_active(db):
         raise HTTPException(403, "sudo_required")
 
@@ -1082,7 +1083,7 @@ def set_hook(job_id: str, body: HookIn, db: Session = Depends(get_db), scope: se
     """Turn 자동 배포 on or off without opening the job form (e.g. during maintenance)."""
     me = s.current_member(db)
     job = seen_job(db, job_id, me)
-    if not s.can_edit(me, job) or not s.can(me, "run_protected"):  # Deployers can't change 자동 배포
+    if not s.can_edit(me, job) or not s.can(me, "run_protected"):  # Operators and Deployers can't change 자동 배포
         raise HTTPException(403, NO_EDIT)
     if body.on and not job.image and not job.extra_images:
         raise HTTPException(400, "추적하는 이미지가 없어서 자동 배포를 켤 수 없어요.")
