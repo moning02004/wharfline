@@ -16,6 +16,9 @@ import { ConfirmDelete } from "./Resources";
 import { copyText } from "../modals/ResourceModals";
 import { claudeSetupPrompt } from "../lib/claudeSetup";
 import { HostTable, TargetCell, countDeployable } from "../components/Targets";
+import { NextStep } from "../components/NextStep";
+import { Term } from "../components/Term";
+import { verifyText } from "../components/VerifyField";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
 
 /** The job list, refreshed every few seconds while a CI build or a deploy is in progress. */
@@ -390,7 +393,22 @@ export function Jobs() {
   );
   const when = (j: Job) =>
     j.last.status === "warn" ? "-" : <span title={`${stamp(j.last.at)} · ${j.last.duration}`}>{since(j.last.at, j.last.time)}</span>;
-  const empty = needle ? "찾는 작업이 없어요." : "아직 배포 작업이 없어요.";
+  const empty = needle ? (
+    "찾는 작업이 없어요."
+  ) : (
+    <NextStep
+      title="아직 배포 작업이 없어요"
+      action={
+        can("job_create") && (
+          <Button variant="primary" icon="wand" onClick={() => nav("/jobs/new?guide=1")}>
+            안내를 보며 만들기
+          </Button>
+        )
+      }
+    >
+      {can("job_create") ? "무엇을 어느 서버에 올릴지 작업으로 만들어 두면, 그다음부터는 버튼 한 번으로 배포할 수 있어요." : "작업을 만들 수 있는 사람에게 만들어 달라고 하거나, 만든 작업에 나를 넣어 달라고 해 주세요."}
+    </NextStep>
+  );
 
   return (
     <>
@@ -473,9 +491,13 @@ export function Jobs() {
               <thead>
                 <tr>
                   <th className="w-[24%]">작업</th>
-                  <th className="min-w-[230px]">대상</th>
+                  <th className="min-w-[230px]">
+                    <Term k="inventory">대상</Term>
+                  </th>
                   <th>상태</th>
-                  <th>지금 버전</th>
+                  <th>
+                    <Term k="tag">지금 버전</Term>
+                  </th>
                   <th>설정</th>
                   <th className="w-[1%]" />
                 </tr>
@@ -625,10 +647,10 @@ export function JobDetail() {
             <KV
               labelWidth={96}
               items={[
-                ["방법", <PlaybookLine job={j} />],
-                ["이미지", <ImageCell job={j} />],
+                [<Term k="playbook">방법</Term>, <PlaybookLine job={j} />],
+                [<Term k="image" />, <ImageCell job={j} />],
                 [
-                  "대상",
+                  <Term k="inventory">대상</Term>,
                   <>
                     {j.inventory} <span className="text-faint mx-1">·</span>
                     <Chip mono>{j.targetLabel}</Chip>
@@ -639,7 +661,7 @@ export function JobDetail() {
                     )}
                   </>,
                 ],
-                ["서버", <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
+                [<Term k="agent">서버</Term>, <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
                 ...(j.servicePath ? ([["배포 폴더", <span className="font-mono text-[12.5px]">{j.servicePath}</span>]] as [string, React.ReactNode][]) : []),
                 ...(j.filesVer
                   ? ([
@@ -655,7 +677,7 @@ export function JobDetail() {
                       ],
                     ] as [string, React.ReactNode][])
                   : []),
-                ["환경 변수", j.env ? <EnvLink name={j.env} /> : <span className="text-faint">없음</span>],
+                [<Term k="env" />, j.env ? <EnvLink name={j.env} /> : <span className="text-faint">없음</span>],
               ]}
             />
           </div>
@@ -678,7 +700,7 @@ export function JobDetail() {
                 ["지금 버전", <span className="font-mono text-[12.5px]">{j.tagNow || "-"}</span>],
                 ["생성자", j.createdByName ?? <span className="text-muted">기록 없음</span>],
                 [
-                  "자동 배포",
+                  <Term k="hook" />,
                   !j.hook ? (
                     <span className="text-muted">수동 실행만</span>
                   ) : (
@@ -692,10 +714,10 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
-                ["빌드 레포", j.buildRepos?.length ? <BuildRepoLines job={j} /> : <span className="text-muted">아직 없음 · 이미지를 푸시하면 저절로 연결돼요</span>, "!whitespace-normal"],
+                [<Term k="build">빌드 레포</Term>, j.buildRepos?.length ? <BuildRepoLines job={j} /> : <span className="text-muted">아직 없음 · 이미지를 푸시하면 저절로 연결돼요</span>, "!whitespace-normal"],
                 ["링크", j.links?.length ? <JobLinks job={j} /> : <span className="text-muted">없음</span>, "!whitespace-normal"],
                 [
-                  "도메인",
+                  <Term k="domain" />,
                   j.sites?.length ? (
                     <span className="font-mono text-[12.5px]">{j.sites.map((x) => `${x.domain} → ${x.target}`).join(", ")}</span>
                   ) : (
@@ -703,7 +725,8 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
-                ["안전장치", [j.protected && "운영 보호", j.rollback && `실패 시 되돌리기${rollbackRule.suffix}`].filter(Boolean).join(" · ") || "없음"],
+                [<Term k="verify" />, j.verify ? <span className="break-all">{verifyText(j.verify)}</span> : <span className="text-muted">꺼짐</span>, "!whitespace-normal"],
+                [<Term k="protected">안전장치</Term>, [j.protected && "운영 보호", j.rollback && `실패 시 되돌리기${rollbackRule.suffix}`].filter(Boolean).join(" · ") || "없음"],
                 [
                   "권한",
                   j.editors.groups.length || j.editors.members.length
@@ -733,8 +756,8 @@ export function JobDetail() {
               <tr>
                 <th>실행</th>
                 <th>상태</th>
-                <th>트리거</th>
-                <th>이미지 태그</th>
+                <th><Term k="trigger" /></th>
+                <th><Term k="tag">버전</Term></th>
                 <th>소요</th>
                 <th>시간</th>
                 <th className="text-right">
@@ -765,7 +788,11 @@ export function JobDetail() {
               ))}
             </tbody>
           </table>
-          {!runs ? <Loading /> : !mine.length && <Empty>아직 실행한 적이 없어요.</Empty>}
+          {!runs ? <Loading /> : !mine.length && (
+            <NextStep title="아직 배포한 적이 없어요" action={runButton(j)}>
+              {can("run") ? "배포하기를 누르면 무엇이 바뀌는지 먼저 보여 줘요. 확인하고 시작하면 돼요." : "배포할 수 있는 사람이 배포하면 여기에 기록이 남아요."}
+            </NextStep>
+          )}
         </TableWrap>
       </Card>
     </>
@@ -914,6 +941,7 @@ function BackLink() {
 }
 
 export function Runs() {
+  const nav = useNavigate();
   const { data: all } = useApi<Run[]>("/runs");
   const { openLog } = useRun();
   const { can } = useApp();
@@ -959,8 +987,8 @@ export function Runs() {
                 <th>작업</th>
                 <th>대상</th>
                 <th>상태</th>
-                <th>트리거</th>
-                <th>이미지 태그</th>
+                <th><Term k="trigger" /></th>
+                <th><Term k="tag">버전</Term></th>
                 <th>소요</th>
                 <th>시간</th>
                 <th className="text-right">
@@ -1001,7 +1029,18 @@ export function Runs() {
               ))}
             </tbody>
           </table>
-          {!data.length && <Empty>{jobId ? "이 작업은 아직 실행한 적이 없어요." : "아직 실행 기록이 없어요."}</Empty>}
+          {!data.length && (
+            <NextStep
+              title={jobId ? "이 작업은 아직 배포한 적이 없어요" : "아직 배포한 기록이 없어요"}
+              action={
+                <Button icon="rocket" onClick={() => nav(jobId ? `/jobs/${encodeURIComponent(jobId)}` : "/jobs")}>
+                  {jobId ? "작업 열기" : "배포 작업 보기"}
+                </Button>
+              }
+            >
+              배포 작업에서 배포하기를 누르면, 단계마다 어떻게 됐는지 여기에 남아요.
+            </NextStep>
+          )}
         </TableWrap>
       </Card>
     </>

@@ -18,6 +18,7 @@ import { TOAST_ERROR_EVENT, cx } from "../components/ui";
 export const ROUTES = [
   { id: "dashboard", path: "/", label: "대시보드", icon: "home", grp: "" },
   { id: "jobs", path: "/jobs", label: "배포 작업", icon: "rocket", grp: "배포" },
+  { id: "services", path: "/services", label: "서비스", icon: "box", grp: "배포" },
   { id: "runs", path: "/runs", label: "실행 기록", icon: "history", grp: "배포" },
   { id: "registries", path: "/registries", label: "이미지 레지스트리", icon: "box", grp: "리소스" },
   { id: "repos", path: "/repos", label: "플레이북 레포", icon: "git", grp: "리소스" },
@@ -275,12 +276,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const role: Role = viewAs?.role ?? access.role ?? session?.me?.role ?? "Viewer";
-  // 웹훅 came out of the registry page: whoever sees registries sees it.
+  // 웹훅 came out of the registry page: whoever sees registries sees it. 서비스 is the jobs, side by side.
   const canSee = useCallback(
     (id: string) =>
       id === "ops" // by role, not by group: it is about the whole of Wharfline
         ? roleCan(role, "ops")
-        : id === "dashboard" || access.menus === null || access.menus.includes(id === "webhooks" ? "registries" : id),
+        : id === "dashboard" || access.menus === null || access.menus.includes(id === "webhooks" ? "registries" : id === "services" ? "jobs" : id),
     [access, role],
   );
   const can = useCallback((action: Action) => roleCan(role, action), [role]);

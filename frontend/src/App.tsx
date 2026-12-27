@@ -9,6 +9,7 @@ import { Inventory, Keys, Registries, Repos, Webhooks } from "./pages/Resources"
 import Envs from "./pages/Envs";
 import { Activity, Members, Notify, Security } from "./pages/Admin";
 import { Ops } from "./pages/Ops";
+import { Services } from "./pages/Services";
 import Notes from "./pages/Notes";
 import Login from "./pages/Login";
 
@@ -27,6 +28,7 @@ export default function App() {
         <Route path="/jobs/:id" element={<JobDetail />} />
         <Route path="/jobs/:id/edit" element={<EditJobPage />} />
         <Route path="/jobs/:id/copy" element={<CopyJobPage />} />
+        <Route path="/services" element={<Services />} />
         <Route path="/runs" element={<Runs />} />
         <Route path="/registries" element={<Registries />} />
         <Route path="/webhooks" element={<Webhooks />} />
