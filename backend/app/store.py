@@ -96,8 +96,16 @@ def current_session(db: Session) -> m.LoginSession | None:
     ra = authn.current()
     if not ra.token:
         return None
+    # Asked several times a request (login check, viewer, permission): read once per token. Holding the row also keeps
+    # it in the session's identity map, which only holds rows weakly.
+    known = db.info.get("wharfline_session")
+    if known and known[0] == ra.token:
+        return known[1]
     row = db.get(m.LoginSession, authn.token_hash(ra.token))
-    if not row or session_expired(db, row):
+    if row and session_expired(db, row):
+        row = None
+    db.info["wharfline_session"] = (ra.token, row)
+    if not row:
         return None
     if not ra.touched and row.stage == "ok" and time.time() - row.last_seen > authn.TOUCH_SECONDS:
         ra.touched = True
@@ -183,7 +191,8 @@ def repo_allowed(scope: set[str] | None, repo: str | None) -> bool:
 #   env          see environment variable values, and change a set as a whole
 #   env_write    put new values in without ever seeing the saved ones; can_edit_env() decides in which sets
 #   resources    keys, inventory, servers, registries, images, Git integration settings
-#   admin        members, groups, security policy
+#   admin        members, groups, security policy, the 자동 대응 rules
+#   ops          see 자동 대응 (rules, what they did) and stop it all; changing a rule or starting it again is admin
 PERMS: dict[str, set[str]] = {
     "run": {"Owner", "Admin", "Operator", "Deployer"},
     "run_protected": {"Owner", "Admin"},
@@ -193,6 +202,7 @@ PERMS: dict[str, set[str]] = {
     "env": {"Owner", "Admin"},
     "env_write": {"Owner", "Admin", "Operator"},
     "resources": {"Owner", "Admin"},
+    "ops": {"Owner", "Admin"},
     "admin": {"Owner"},
 }
 

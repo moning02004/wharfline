@@ -14,7 +14,8 @@ from . import models as m
 from .db import SessionLocal, engine
 from .prestart import alembic_config
 from . import githooks, notify
-from .routers import admin, agent, auth, deploy, envs, integrations, notifications, resources
+from .ops import loop as ops_loop
+from .routers import admin, agent, auth, deploy, envs, integrations, notifications, ops, resources
 from .runner import mark_interrupted, resume_queued
 
 log = logging.getLogger("wharfline")
@@ -57,7 +58,12 @@ async def lifespan(_: FastAPI):
     with SessionLocal() as db:
         mark_interrupted(db)
     resume_queued()
-    yield
+    if ops_loop.enabled():
+        ops_loop.LOOP.start()  # notices problems and acts on them (app/ops)
+    try:
+        yield
+    finally:
+        await ops_loop.LOOP.stop()
 
 
 app = FastAPI(title="Wharfline API", version="0.4.0", lifespan=lifespan)
@@ -73,7 +79,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth, deploy, resources, envs, admin, integrations, notifications, agent):
+for r in (auth, deploy, resources, envs, admin, integrations, notifications, ops, agent):
     app.include_router(r.router)
 app.include_router(integrations.hooks)
 
@@ -89,3 +95,10 @@ async def crypto_error(request: Request, exc: crypto.CryptoError):
 @app.get("/api/healthz")  # same check through the frontend proxy, e.g. from a deploy script
 def healthz():
     return {"ok": True}
+
+
+@app.get("/api/healthz/ops")
+def healthz_ops():
+    """For an outside uptime check: is the loop that notices problems (app/ops) still going round? 503 when it isn't."""
+    h = ops_loop.LOOP.health()
+    return JSONResponse(status_code=200 if h["ok"] else 503, content={"ok": h["ok"], "enabled": h["enabled"], "at": h["at"]})

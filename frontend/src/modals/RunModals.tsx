@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hostState } from "../components/Targets";
 import { ApiError, api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
+import { useRollbackRule } from "../lib/ops";
 import type { Build, Job, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { Icon } from "../components/Icon";
@@ -308,7 +309,8 @@ function ConfirmRun({
       <Chip tone="ok">최신</Chip>
     ) : null;
 
-  const safety = [job.rollback && "실패 시 이전 버전으로 되돌리기"].filter(Boolean) as string[];
+  const rollbackRule = useRollbackRule();
+  const safety = [job.rollback && `실패 시 되돌리기${rollbackRule.suffix}`].filter(Boolean) as string[];
   const cta = waitForBuild
     ? "빌드 끝나길 기다리는 중…"
     : needsApproval

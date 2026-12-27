@@ -12,12 +12,13 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import buildrepos, deploystatus, envhook, gitauth, githooks
+from .. import autodeploy, buildrepos, deploystatus, envhook, gitauth, githooks
 from .. import models as m
 from .. import runner
 from .. import store as s
 from ..db import SessionLocal, get_db
 from ..deps import build_scope, require, require_login, require_sudo
+from ..ops import hold
 
 MAX_BODY = 1024 * 1024
 
@@ -30,21 +31,17 @@ NEEDS_CHECK = "빌드 레포가 빌드하는 이미지를 확인해야 해요"
 
 def _queue_image(db: Session, job: m.Job, ref: str, tag: str, built: m.Build | None) -> bool:
     """Queue a job's auto-deploy of a new tag of one of its images, when its settings say so."""
-    if ref not in buildrepos.refs_of(job.image, job.extra_images):
-        return False
-    if buildrepos.paused(job.build_repos):
+    why = autodeploy.skip_reason(job, ref, tag, built)
+    if why == "paused":
         s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {NEEDS_CHECK}", "warn")
+    if why:
         return False
-    if buildrepos.deploys_on_build(job.build_repos, ref):
-        return False  # the build's success deploys this image, with or without a new tag (auto_deploy_build)
-    if not githooks.tag_matches(job.hook_rule or "v", tag):
-        return False  # not a tag this job deploys automatically
-    rows = buildrepos.rows_for(job.build_repos, ref)
-    if built and built.branch and rows and not any(r["branch"] in (None, built.branch) for r in rows):
-        return False  # a branch this job doesn't follow
     # A named image gets the new tag; a watched-only one (written tag in the file) just redeploys.
-    extra = {x["var"]: tag for x in job.extra_images or [] if x["ref"] == ref and x["var"]}
-    runner.queue_auto(job.id, tag if job.image == ref else None, extra, built.id if built else None,
+    main, extra = autodeploy.tags_for(job, ref, tag)
+    if held := hold.reason(job, [(ref, tag)]):
+        s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {held}", "warn")
+        return False
+    runner.queue_auto(job.id, main, extra, built.id if built else None,
                       targets=buildrepos.image_targets(ref, job.image, job.extra_images))
     s.log_act(db, "자동 배포 예약", f"{job.name} · {ref}:{tag}")
     return True
@@ -100,6 +97,9 @@ def auto_deploy_build(db: Session, b: m.Build) -> list[str]:
             s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {label} 태그 {b.tag}가 규칙에 안 맞아요", "warn")
             continue
         tag, extra = buildrepos.build_tags(rows, job.image, job.default_tag, job.extra_images, b.tag)
+        if held := hold.reason(job, runner.wanted_images(job, tag, extra)):
+            s.log_act(db, "자동 배포 건너뜀", f"{job.name} · {held}", "warn")
+            continue
         runner.queue_auto(job.id, tag, extra, b.id, f"빌드 성공 #{b.run_number or b.run_id}",
                           targets=buildrepos.build_targets(rows, job.image, job.extra_images))
         queued.append(job.name)

@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
-import type { Host, Inventory } from "../lib/types";
+import type { Host, Inventory, OpsEvent } from "../lib/types";
 import { since, stamp } from "../lib/time";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Banner, Button, Chip, Dot, ErrorText, Field, Hint, Input, KV, Switch, Textarea, cx } from "../components/ui";
+import { Banner, Button, Dot, ErrorText, Field, Hint, Input, KV, Switch, Textarea, cx } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { ContainerState, ServerHealthDetail } from "../components/ServerHealth";
 import { copyText } from "./ResourceModals";
 
 /*
@@ -356,12 +357,14 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 /** Inside 서버 수정: what the agent reports, password-less sudo per account, the agent version. */
 export function AgentPanel({ inventory: inv, ix }: { inventory: Inventory; ix: number }) {
   const { withSudo, toast, refresh, openModal } = useApp();
+  const { data: events } = useApi<OpsEvent[]>("/ops/events");
   const h = inv.hosts[ix];
   const a = h.agent;
   const [sudo, setSudo] = useState<Record<string, boolean>>(a?.sudo ?? {});
   const [updating, setUpdating] = useState(false);
   if (!a) return null;
   const users = a.policy.users ?? [];
+  const containers = [...(a.health?.stopped ?? []), ...a.containers];
   const toggle = (user: string, enable: boolean) =>
     withSudo(enable ? "sudo 권한 부여" : "sudo 권한 회수", async () => {
       try {
@@ -403,6 +406,7 @@ export function AgentPanel({ inventory: inv, ix }: { inventory: Inventory; ix: n
         <Row label="허용 경로">
           <span className="font-mono">{(a.policy.paths ?? []).join(", ") || "-"}</span>
         </Row>
+        <ServerHealthDetail h={h} events={events} />
       </div>
       <div className="flex flex-col gap-1.5">
         <span className="text-[12.5px] text-muted">실행 계정 · 비밀번호 없는 sudo (become: true 플레이북에 필요해요)</span>
@@ -414,15 +418,18 @@ export function AgentPanel({ inventory: inv, ix }: { inventory: Inventory; ix: n
         ))}
         <Hint>계정과 허용 경로는 서버에서 정해요. 바꾸려면 '설치 명령'을 다시 받아 서버에서 실행해 주세요.</Hint>
       </div>
-      {a.containers.length > 0 && (
+      {containers.length > 0 && (
         <div className="flex flex-col gap-1.5">
-          <span className="text-[12.5px] text-muted">떠 있는 컨테이너</span>
+          <span className="text-[12.5px] text-muted">
+            {a.health?.stopped?.length ? "컨테이너" : "떠 있는 컨테이너"}
+            {!!a.health?.cut && ` · 너무 많아서 ${a.health.cut}개는 빠졌어요`}
+          </span>
           <ul className="m-0 p-0 list-none flex flex-col divide-y divide-line rounded-lg border border-line max-h-[180px] overflow-auto scroll-soft">
-            {a.containers.map((c) => (
+            {containers.map((c) => (
               <li key={c.name} className="px-3 py-1.5 text-[12.5px] flex flex-col min-w-0">
                 <span className="flex items-center gap-2 min-w-0">
                   <span className="font-mono font-medium truncate">{c.name}</span>
-                  {c.state !== "running" && <Chip tone="warn">{c.state}</Chip>}
+                  <ContainerState c={c} />
                 </span>
                 <span className="font-mono text-muted truncate" title={c.digests.join("\n")}>
                   {c.image}

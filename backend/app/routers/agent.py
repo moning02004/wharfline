@@ -24,12 +24,12 @@ from .. import models as m
 from .. import store as s
 from ..agenthub import HUB, POLL_WAIT
 from ..db import SessionLocal, get_db
+from ..ops import report
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 SETTING = "agent"
 MAX_LINES = 500
-MAX_INFO = 64 * 1024
 
 
 def agent_url(db: Session) -> str:
@@ -46,18 +46,10 @@ def agent_hosts(db: Session) -> list[list[str]]:
     return [list(p) for p in s.get_setting(db, SETTING).get("hosts") or []]
 
 
-def _clean_info(info: Any) -> dict[str, Any]:
-    if not isinstance(info, dict) or len(json.dumps(info)) > MAX_INFO:
-        return {}
-    keep = ("version", "hostname", "ip", "policy", "sudo", "containers", "docker", "rollout", "sshPort")
-    return {k: info[k] for k in keep if k in info}
-
-
 def _apply_info(h: m.Host, info: dict[str, Any]) -> None:
     if not info:
         return
-    merged = {**(h.agent_info or {}), **info}
-    h.agent_info = merged
+    h.agent_info = report.merge(h.agent_info or {}, info, time.time())
     if info.get("version"):
         h.agent_version = str(info["version"])[:64]
     ip = str(info.get("ip") or "")[:255]
@@ -90,7 +82,7 @@ async def enroll(request: Request, db: Session = Depends(get_db)):
     row.used_at = time.time()
     h.agent_id, h.agent_key, h.agent_box, h.agent_seen = agentproto.new_agent_id(), key, box, time.time()
     h.agent_info = {}
-    _apply_info(h, _clean_info(body.get("info")))
+    _apply_info(h, report.clean(body.get("info")))
     h.status = "on"
     h.host_key = "ok"
     inv = h.inventory
@@ -131,9 +123,9 @@ def _json(body: bytes) -> dict[str, Any]:
 async def poll(request: Request):
     host_id, body = await signed_host(request)
     data = _json(body)
-    info = _clean_info(data.get("info"))
+    info = report.clean(data.get("info"))
     with SessionLocal() as db:
-        h = db.get(m.Host, host_id)
+        h = db.get(m.Host, host_id, with_for_update=True)
         box = h.agent_box if h else None
         if h:
             h.agent_seen = time.time()
@@ -144,7 +136,8 @@ async def poll(request: Request):
         keys = agentproto.server_keys(db)
     if not box:
         raise HTTPException(401, "enroll again")
-    task = await HUB.next_task(host_id, min(float(data.get("wait") or POLL_WAIT), POLL_WAIT))
+    wait = data.get("wait")
+    task = await HUB.next_task(host_id, min(float(POLL_WAIT if wait is None else wait), POLL_WAIT))
     if task is None:
         return {"task": None}
     plain = json.dumps({**task.op, "id": task.id, "at": time.time()}, ensure_ascii=False, separators=(",", ":")).encode()

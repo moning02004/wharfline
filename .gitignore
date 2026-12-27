@@ -10,3 +10,4 @@ secrets/
 .pytest_cache/
 backups/
 .claude/
+*.tsbuildinfo

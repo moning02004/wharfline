@@ -14,6 +14,7 @@ from .. import store as s
 from ..agenthub import HUB, AgentError
 from ..db import SessionLocal, get_db
 from ..deps import require, require_login, require_sudo, viewer
+from ..ops import loop
 
 router = APIRouter(prefix="/api", tags=["resources"], dependencies=[Depends(require_login)])
 
@@ -1020,11 +1021,14 @@ def accept_host_key(inv_id: str, ix: int, db: Session = Depends(get_db)):
     inv = db.get(m.Inventory, inv_id)
     if not inv or not (0 <= ix < len(inv.hosts)):
         raise HTTPException(404, "서버를 찾을 수 없어요.")
-    h = inv.hosts[ix]
+    h = db.get(m.Host, inv.hosts[ix].id, with_for_update=True, populate_existing=True)
     h.host_key = "ok"
     h.host_fingerprint = None  # the next deploy pins the server's new key
+    if keys := (h.agent_info or {}).get("hostKeys"):  # an agent server: what its agent reports is right from now on
+        h.agent_info = {**h.agent_info, "hostKeysOk": keys}
     s.log_act(db, "호스트 키 변경 승인", f"{h.name} ({h.ip})", "warn")
     db.commit()
+    loop.wake()
     return h.to_dict()
 
 

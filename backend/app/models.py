@@ -12,12 +12,13 @@ import time
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Identity, Integer, LargeBinary, Sequence, String, Table, Text, UniqueConstraint, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary, Sequence, String, Table, Text, UniqueConstraint, event, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from . import crypto
 from .db import Base
+from .ops import report
 
 
 class Setting(Base):
@@ -126,7 +127,8 @@ class Host(Base):
     status: Mapped[str] = mapped_column(String(16), default="on")  # on | off | pending (agent not enrolled yet)
     # The Wharfline agent on this server (agent.py, routers/agent.py). Deploys go through it; Wharfline keeps no SSH key.
     #   agent_id: random id the agent signs requests with; agent_key: its Ed25519 public key (base64, raw 32 bytes).
-    #   agent_info: what it reports — hostname, ip, version, policy {users, paths}, sudo {user: bool}, containers [...].
+    #   agent_info: what it reports — hostname, ip, version, policy {users, paths}, sudo {user: bool}, containers [...],
+    #   and the server's state with what is remembered about it (app/ops/report.py).
     agent_id: Mapped[str | None] = mapped_column(String(32), unique=True)
     agent_key: Mapped[str | None] = mapped_column(String(64))
     agent_box: Mapped[str | None] = mapped_column(String(64))  # its X25519 public key: tasks are sealed to it
@@ -141,12 +143,12 @@ class Host(Base):
 
     def to_dict(self) -> dict[str, Any]:
         info = self.agent_info or {}
-        return {"name": self.name, "ip": self.ip, "port": self.port, "user": self.ssh_user, "group": self.grp,
+        return {"id": self.id, "name": self.name, "ip": self.ip, "port": self.port, "user": self.ssh_user, "group": self.grp,
                 "hostKey": self.host_key, "fingerprint": self.host_fingerprint, "status": self.status,
                 "mode": "agent" if self.agent_id else ("pending" if self.status == "pending" else "ssh"),
                 "agent": {"version": self.agent_version, "seen": self.agent_seen, "hostname": info.get("hostname"),
                           "policy": info.get("policy") or {}, "sudo": info.get("sudo") or {},
-                          "containers": info.get("containers") or []} if self.agent_id else None}
+                          "containers": info.get("containers") or [], "health": report.view(info)} if self.agent_id else None}
 
 
 class EnrollToken(Base):
@@ -356,6 +358,10 @@ class Job(Base):
     # Seconds an auto-deploy waits after a push or a finished build for more of the same release; None: the server's
     # default (runner.AUTO_DELAY, WHARFLINE_AUTO_DELAY).
     auto_delay: Mapped[int | None] = mapped_column(Integer)
+    # When what 자동 배포 follows last changed (on/off, tag rule, images): tags pushed before it were never meant to deploy.
+    hook_at: Mapped[float | None] = mapped_column(Float)
+    # 자동 배포 held back by the ops rules, without touching `hook` (app/ops/hold.py): {paused: {reason, at}, blocked: ["ref:tag"]}
+    hook_hold: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # 도메인: routed through each server's nginx proxy after a deploy (app/jobsites.py): [{domain, target}], and
     # {domain, gone: true} for ones taken off, which the next deploy removes.
     sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
@@ -391,7 +397,22 @@ class Job(Base):
                 "sites": [{"domain": x["domain"], "target": x["target"]} for x in self.sites or [] if not x.get("gone")],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
-                "createdBy": self.created_by}
+                "createdBy": self.created_by, "hookHold": self.hook_hold}
+
+
+def _image_refs(extras: list[dict[str, str]] | None) -> list[str]:
+    return [x.get("ref", "") for x in extras or []]
+
+
+@event.listens_for(Job.hook, "set", active_history=True)
+@event.listens_for(Job.hook_rule, "set", active_history=True)
+@event.listens_for(Job.image, "set", active_history=True)
+@event.listens_for(Job.extra_images, "set", active_history=True)
+def _hook_changed(job: Job, value: Any, old: Any, initiator: Any) -> None:
+    if initiator.key == "extra_images" and isinstance(old, list | None) and _image_refs(value) == _image_refs(old):
+        return  # a deploy writes tagNow into the same images
+    if value != old:
+        job.hook_at = time.time()
 
 
 class JobSecretVars(EncryptedVars, Base):
@@ -421,7 +442,8 @@ class Run(Base):
     time: Mapped[str] = mapped_column(String(64))
     duration: Mapped[str] = mapped_column(String(32))
     steps: Mapped[list[str] | None] = mapped_column(JSONB)
-    log: Mapped[list[dict] | None] = mapped_column(JSONB)  # masked events, saved when the run ends
+    # masked events, saved when the run ends. Read only when asked for (one run's log): lists of runs leave it alone.
+    log: Mapped[list[dict] | None] = mapped_column(JSONB, deferred=True)
     started_at: Mapped[float | None] = mapped_column(Float)
     # Approval of protected jobs: status "approval" until an Owner/Admin approves ("run") or rejects ("rejected").
     requested_by: Mapped[str | None] = mapped_column(String(255))  # member email; None for auto-deploy
@@ -430,12 +452,21 @@ class Run(Base):
     decided_by: Mapped[str | None] = mapped_column(String(255))  # member email of who approved or rejected
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     build_id: Mapped[int | None] = mapped_column(Integer, index=True)  # the last CI build that went into this auto-deploy (all of them: RunBuild)
+    finished_at: Mapped[float | None] = mapped_column(Float)  # None while it plays, and for runs from before this was kept
+    origin: Mapped[str | None] = mapped_column(String(16))  # manual | auto | retry | rollback; None for runs from before this was kept
+    # Why it failed, for what may follow (app/ops/failure.py): {kind, step, hosts}
+    failure: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # What it deployed besides the images (app/ops/jobconfig.py): {files, env, setup, remote}
+    config: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The decision (ops_actions.id) that started it. Unique: one decision never makes two runs. No foreign key: decisions are
+    # tidied away after half a year, runs stay.
+    ops_action_id: Mapped[int | None] = mapped_column(Integer, unique=True)
 
     def to_dict(self) -> dict[str, Any]:
         d = {"no": self.no, "job": self.job, "jobId": self.job_id, "target": self.target, "tag": self.tag,
              "status": self.status, "by": self.by, "trigger": self.trigger, "time": self.time, "at": self.started_at, "duration": self.duration,
              "requestedBy": self.requested_by, "decidedBy": self.decided_by, "extraTags": self.extra_tags or {}, "filesVer": self.files_ver,
-             "buildId": self.build_id,
+             "buildId": self.build_id, "origin": self.origin, "failure": self.failure, "opsActionId": self.ops_action_id,
              "decidedAt": self.decided_at.isoformat() if self.decided_at else None}
         if self.steps:
             d["steps"] = self.steps
@@ -635,3 +666,83 @@ class JobFileVersion(Base):
     def summary(self) -> dict[str, Any]:
         return {"ver": self.ver, "createdAt": self.created_at, "createdBy": self.created_by, "changes": self.changes,
                 "count": len(self.files)}
+
+
+class OpsEvent(Base):
+    """One operating problem from when it is noticed until it is over (app/ops). `dedup_key` names it; only one row per
+    key is open at a time, so a problem that goes on updates its row.
+
+    watching: seen, but not for long enough yet · open · resolved
+    """
+
+    __tablename__ = "ops_events"
+    __table_args__ = (Index("uq_ops_events_active", "dedup_key", unique=True, postgresql_where=text("state <> 'resolved'")),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    severity: Mapped[str] = mapped_column(String(8))  # bad | warn | info
+    dedup_key: Mapped[str] = mapped_column(String(255), index=True)
+    state: Mapped[str] = mapped_column(String(16))
+    job_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    host_id: Mapped[int | None] = mapped_column(Integer)
+    run_no: Mapped[int | None] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))  # {text, …}: no secrets, no log lines
+    count: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    needs_eval: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # the rules have not looked at its last change
+    first_at: Mapped[float] = mapped_column(Float)
+    last_at: Mapped[float] = mapped_column(Float)
+    opened_at: Mapped[float | None] = mapped_column(Float)
+    resolved_at: Mapped[float | None] = mapped_column(Float)
+    muted_until: Mapped[float | None] = mapped_column(Float)
+    muted_by: Mapped[str | None] = mapped_column(String(255))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "severity": self.severity, "state": self.state, "title": self.title,
+                "text": (self.detail or {}).get("text", ""), "jobId": self.job_id, "hostId": self.host_id, "runNo": self.run_no,
+                "count": self.count, "openedAt": self.opened_at, "resolvedAt": self.resolved_at, "lastAt": self.last_at,
+                "mutedUntil": self.muted_until}
+
+
+class OpsRule(Base):
+    """What someone changed on a built-in rule (app/ops/rules.py); a rule without a row runs on its defaults."""
+
+    __tablename__ = "ops_rules"
+    key: Mapped[str] = mapped_column(String(48), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(8))  # off | observe | on
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    updated_by: Mapped[str | None] = mapped_column(String(255))
+    updated_at: Mapped[float | None] = mapped_column(Float)
+
+
+class OpsAction(Base):
+    """What a rule did, or decided not to do, about an event. The unique key makes each decision once.
+
+    planned → running → ok | failed | unknown, waiting_approval on the way for ones a person approves;
+    skipped: a condition said no · observed: the rule only watches, this is what it would have done
+    """
+
+    __tablename__ = "ops_actions"
+    __table_args__ = (UniqueConstraint("rule_key", "action", "trigger_key"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("ops_events.id", ondelete="CASCADE"), index=True)
+    rule_key: Mapped[str] = mapped_column(String(48))
+    rule_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    action: Mapped[str] = mapped_column(String(32))  # notify | retry | rollback | deploy | pause_hook
+    trigger_key: Mapped[str] = mapped_column(String(255))
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))  # {checks: [{label, ok, note}], …}
+    job_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    run_no: Mapped[int | None] = mapped_column(Integer)
+    not_before: Mapped[float | None] = mapped_column(Float)
+    expires_at: Mapped[float | None] = mapped_column(Float)
+    claimed_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[float] = mapped_column(Float)
+    started_at: Mapped[float | None] = mapped_column(Float)
+    finished_at: Mapped[float | None] = mapped_column(Float)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "eventId": self.event_id, "rule": self.rule_key, "action": self.action, "state": self.state,
+                "reason": self.reason, "checks": (self.snapshot or {}).get("checks") or [], "jobId": self.job_id, "runNo": self.run_no,
+                "expiresAt": self.expires_at, "createdAt": self.created_at, "finishedAt": self.finished_at}

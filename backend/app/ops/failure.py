@@ -1,0 +1,66 @@
+"""Why a deploy failed, as far as it matters for what may follow.
+
+  before_change  no server was changed: trying again is safe
+  change         a deploy step failed on a server: going back may help
+  partial        some servers have the new version, others could not be reached: neither helps
+  unknown        contact was lost while a server was working: it may still be going
+  config         a setting is wrong: the same would happen again
+
+When it isn't certain, it is unknown.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+KINDS = ("before_change", "change", "partial", "unknown", "config")
+LABELS = {
+    "before_change": "서버를 바꾸기 전에 실패했어요",
+    "change": "배포 단계에서 실패했어요",
+    "partial": "일부 서버에는 배포하지 못했어요",
+    "unknown": "서버가 어디까지 바뀌었는지 알 수 없어요",
+    "config": "설정을 확인해야 해요",
+}
+
+
+@dataclass
+class Tracker:
+    """Filled in by the executor as a run goes on: server names, by what happened to them."""
+
+    missing: set[str] = field(default_factory=set)  # its agent didn't answer when the run started
+    before: set[str] = field(default_factory=set)  # stopped before anything on it changed
+    refused: set[str] = field(default_factory=set)  # the server or a setting said no, before anything changed
+    changed: set[str] = field(default_factory=set)  # a deploy step started on it
+    failed: set[str] = field(default_factory=set)  # a deploy step ended badly
+    lost: set[str] = field(default_factory=set)  # contact lost, or stopped halfway, during a deploy step
+    config: bool = False  # the run itself can't work as it is set up
+    broken: bool = False  # the runner failed: nothing is known
+    step: str = ""  # the first step that went wrong
+
+    def at(self, step: str) -> None:
+        self.step = self.step or step
+
+    def result(self) -> dict[str, Any]:
+        def out(kind: str, hosts: set[str]) -> dict[str, Any]:
+            return {"kind": kind, "step": self.step, "hosts": sorted(hosts)}
+
+        if self.broken or self.lost:
+            return out("unknown", self.lost)
+        if self.failed:
+            return out("change", self.failed)
+        untouched = self.missing | self.before | self.refused
+        if self.changed:
+            return out("partial" if untouched else "unknown", untouched)
+        if self.config or (self.refused and not self.before and not self.missing):
+            return out("config", self.refused)
+        return out("before_change", untouched)
+
+
+def text(f: dict[str, Any] | None) -> str:
+    """One line for people: what kind of failure, where."""
+    if not f:
+        return ""
+    hosts = f.get("hosts") or []
+    where = [f"“{f['step']}” 단계" if f.get("step") else "", (", ".join(hosts[:3]) + (f" 외 {len(hosts) - 3}대" if len(hosts) > 3 else "")) if hosts else ""]
+    return " · ".join([LABELS.get(f.get("kind", ""), "")] + [w for w in where if w])

@@ -2,6 +2,7 @@ import { useId, useEffect, useMemo, useRef, useState, type ReactNode } from "rea
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, errMsg, parseEnv } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
+import { useRollbackRule } from "../lib/ops";
 import { indentOnTab } from "../lib/indent";
 import type { BuildRepo, BundleFile, EnvSet, Group, Inventory, Job, Key, Member, Repo } from "../lib/types";
 import { EnvSource, type EnvMode } from "../components/EnvSource";
@@ -989,7 +990,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const pickable = (membersRes.data ?? []).filter((m) => m.role !== "Owner" && m.role !== "Admin" && m.role !== "Viewer" && m.email !== creator);
   const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
-  const safetySummary = [prot && "운영 보호", rb && "실패 시 되돌리기", hook && "자동 배포"].filter(Boolean).join(", ") || "모두 꺼짐";
+  const rollbackRule = useRollbackRule();
+  const safetySummary = [prot && "운영 보호", rb && `실패 시 되돌리기${rollbackRule.suffix}`, hook && "자동 배포"].filter(Boolean).join(", ") || "모두 꺼짐";
   const editorsSummary = (() => {
     const g = edGroups.map((id) => allGroups.find((x) => x.id === id)?.name ?? id);
     const parts = [g.length ? `그룹 ${g.join(", ")}` : "", edMembers.length ? `멤버 ${edMembers.length}명` : ""].filter(Boolean);
@@ -2022,7 +2024,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                   desc="Deployer는 승인을 받아야 실행돼요."
                 />
                 {fixedSafety && <div className="px-3.5 py-2 text-[12px] text-muted">운영 보호와 자동 배포는 Owner나 Admin만 바꿀 수 있어요.</div>}
-                <Toggle checked={rb} onChange={setRb} title="실패 시 되돌리기" desc="실패하면 직전 버전으로 되돌려요." />
+                <Toggle checked={rb} onChange={setRb} title="실패 시 되돌리기" desc={rollbackRule.desc(prot)} />
               </div>
               </TipSpot>
             </Field>

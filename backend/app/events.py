@@ -12,7 +12,8 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 # Model name → topic sent to pages.
-TOPICS = {"Job": "jobs", "Run": "runs", "Build": "builds", "Image": "images", "ImageTag": "images"}
+TOPICS = {"Job": "jobs", "Run": "runs", "Build": "builds", "Image": "images", "ImageTag": "images",
+          "OpsEvent": "ops", "OpsAction": "ops", "OpsRule": "ops"}
 KEEP = 200  # recent notices remembered, enough for a page that missed a few seconds
 
 _lock = threading.Lock()
