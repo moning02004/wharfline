@@ -715,6 +715,17 @@ def existing_env(db: Session, env_name: str | None) -> str:
     return env_name or ""
 
 
+NO_ATTACH = "이 환경 변수 세트를 작업에 넣을 권한이 없어요. Owner나 Admin에게 부탁해 주세요."
+
+
+def attachable_env(db: Session, me: m.Member | None, env_name: str | None, current: str = "") -> str:
+    """A saved set picked for a job. The one the job has now always stays; another needs store.can_attach_env."""
+    name = existing_env(db, env_name)
+    if name != current and not s.can_attach_env(db, me, db.scalar(select(m.EnvSet).where(m.EnvSet.name == name))):
+        raise HTTPException(403, NO_ATTACH)
+    return name
+
+
 def new_env_set(db: Session, job_name: str, vars_: list[list[str]], text: str | None = None) -> str:
     """A new .env set named after the job ("api · prod" -> "api.prod")."""
     env_name = re.sub(r"\s+", "-", re.sub(r"\s*·\s*", ".", job_name))
@@ -852,9 +863,11 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
     if body.envMode == "none":
         env_name = ""  # no .env for this job; one can be attached later
     elif body.envMode == "existing":
-        env_name = existing_env(db, body.envName)
+        env_name = attachable_env(db, me, body.envName)
     elif body.envMode == "copy":  # 복제: the values of another set, in a set of its own (never shown to the member)
         src = db.scalar(select(m.EnvSet).where(m.EnvSet.name == existing_env(db, body.envName)))
+        if not s.can_copy_env(db, me, src):
+            raise HTTPException(403, NO_ATTACH)
         env_name = new_env_set(db, name, *src.get_payload())
     else:
         env_name = new_env_set(db, name, vars_from(body.envVars, body.envText), body.envText)
@@ -940,7 +953,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     if body.envMode == "none":
         env_name = ""
     elif body.envMode == "existing":
-        env_name = existing_env(db, body.envName)
+        env_name = attachable_env(db, me, body.envName, job.env)
     elif body.envMode == "paste":
         new_vars = vars_from(body.envVars, body.envText)
         if current_set:

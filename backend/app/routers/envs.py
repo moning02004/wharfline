@@ -27,6 +27,7 @@ def masked(db: Session, e: m.EnvSet, who: m.Member | None) -> dict:
         "vars": [{"key": k} for k in e.var_names],
         "usedBy": list(db.scalars(select(m.Job.name).where(m.Job.env == e.name).order_by(m.Job.ord))),
         "canEdit": s.can_edit_env(db, who, e),
+        "canAttach": s.can_attach_env(db, who, e),  # to a job that doesn't use it yet
     }
 
 

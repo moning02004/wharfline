@@ -424,6 +424,8 @@ export interface EnvSet {
   usedBy: string[];
   /** Whether the viewer may change it (an Operator: only while no hidden job uses it) */
   canEdit: boolean;
+  /** Whether the viewer may put it on a job that doesn't use it yet */
+  canAttach: boolean;
 }
 
 /** /envs/{id}/values: the variables, and the .env as written (comments and blank lines included). */

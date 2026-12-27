@@ -217,6 +217,22 @@ def can_edit_env(db: Session, member: m.Member | None, env: m.EnvSet) -> bool:
     return can(member, "env_write") and all(can_see_job(member, j) for j in db.scalars(select(m.Job).where(m.Job.env == env.name)))
 
 
+def can_attach_env(db: Session, member: m.Member | None, env: m.EnvSet) -> bool:
+    """Whether `member` may put this .env set on a job that doesn't use it yet. A job's script can send its values
+    anywhere, so attaching a set is as good as reading it. Besides those who may change the set: only a set in use,
+    and only by jobs the member sees."""
+    if can_edit_env(db, member, env):
+        return True
+    users = list(db.scalars(select(m.Job).where(m.Job.env == env.name)))
+    return can(member, "job_edit") and bool(users) and all(can_see_job(member, j) for j in users)
+
+
+def can_copy_env(db: Session, member: m.Member | None, env: m.EnvSet) -> bool:
+    """복제 copies the values of a job's set: also fine when a hidden job shares it, as long as a job the member sees uses it."""
+    return can_attach_env(db, member, env) or (
+        can(member, "job_edit") and any(can_see_job(member, j) for j in db.scalars(select(m.Job).where(m.Job.env == env.name))))
+
+
 def can_see_job(member: m.Member | None, job: m.Job) -> bool:
     """Owner/Admin see every job; anyone else only jobs they made or are listed on as an editor (directly or by
     group), whatever their role. Hidden jobs and their runs are left out of lists and answer 404 when asked by id."""

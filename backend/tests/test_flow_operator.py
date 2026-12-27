@@ -214,3 +214,54 @@ def test_a_written_line_reads_back_the_same(value):
     for comment in ("", "# note"):
         line = s.env_write_line("K", value, comment)
         assert s.env_line(line) == ("K", value) and s.env_comment(line) == comment
+
+
+# ---------- putting a saved set on a job ----------
+
+ATTACH = "작업에 넣을 권한이 없어요"
+
+
+def _attach(client, name: str, env: str, mode: str = "existing"):
+    return client.post("/api/jobs", json=builtin_job(name, "staging", "nginx:1.27", envMode=mode, envName=env))
+
+
+@pytest.mark.parametrize("who", ["deployer", "operator"])
+def test_a_set_of_hidden_jobs_cannot_be_put_on_or_copied_to_ones_own_job(client, login, operator, who):
+    me = OPERATOR if who == "operator" else DEPLOYER
+    _new_env(client, f"at.{who}.hidden")
+    _job(client, f"at · {who} hidden", [], env=f"at.{who}.hidden")
+    mine = _job(client, f"at · {who} mine", [me])
+    login(me, sudo=True)
+    for r in (_attach(client, f"at · {who} new", f"at.{who}.hidden"), _attach(client, f"at · {who} new", f"at.{who}.hidden", "copy"),
+              client.put(f"/api/jobs/{mine['id']}", json=_edit_body(mine, envMode="existing", envName=f"at.{who}.hidden"))):
+        assert r.status_code == 403 and ATTACH in r.json()["detail"]
+    assert _env(client, f"at.{who}.hidden")["canAttach"] is False
+    jobs = {j["name"]: j for j in client.get("/api/jobs").json()}
+    assert f"at · {who} new" not in jobs and jobs[mine["name"]]["env"] == ""
+
+    login(OWNER)  # as before for those who may see values
+    assert client.put(f"/api/jobs/{mine['id']}", json=_edit_body(mine, envMode="existing", envName=f"at.{who}.hidden")).status_code == 200
+
+
+def test_a_set_already_on_the_job_stays_even_when_a_hidden_job_shares_it(client, login, operator):
+    _new_env(client, "at.shared")
+    _job(client, "at · shared hidden", [], env="at.shared")
+    job = _job(client, "at · shared mine", [DEPLOYER], env="at.shared")
+    login(DEPLOYER)
+    for change in ({"envMode": "keep"}, {"envMode": "existing", "envName": "at.shared"}):
+        r = client.put(f"/api/jobs/{job['id']}", json=_edit_body(job, **change))
+        assert r.status_code == 200 and r.json()["env"] == "at.shared", r.text
+    assert wait_run(client, _run(client, job).json()["no"])["status"] == "ok"
+    assert _attach(client, "at · shared copy", "at.shared", "copy").status_code == 200  # 복제 of a job they see still works
+    assert _attach(client, "at · shared again", "at.shared").status_code == 403
+
+
+def test_sets_of_visible_jobs_can_be_put_on_another_and_unused_ones_follow_the_right_to_change(client, login, operator):
+    _new_env(client, "at.visible")
+    _job(client, "at · visible", [DEPLOYER], env="at.visible")
+    _new_env(client, "at.unused")
+    login(DEPLOYER)
+    assert _attach(client, "at · second", "at.visible").status_code == 200
+    assert _attach(client, "at · unused dep", "at.unused").status_code == 403
+    login(OPERATOR)
+    assert _attach(client, "at · unused op", "at.unused").status_code == 200

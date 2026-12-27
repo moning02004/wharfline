@@ -1789,7 +1789,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                   setText={setEnvText}
                   mode={envMode}
                   setMode={setEnvMode}
-                  existing={envs.map((e) => e.name)}
+                  existing={envs.filter((e) => e.canAttach || (editing && e.name === job?.env)).map((e) => e.name)}
                   picked={envPick}
                   setPicked={setEnvPick}
                   existingOnly={!canPaste}
