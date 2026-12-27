@@ -11,10 +11,21 @@ from tests.test_flow_operator import operator  # noqa: F401 - a fixture
 
 
 @pytest.fixture(scope="module")
-def kube(tmp_path_factory):
+def kube(client, tmp_path_factory):
     k = FakeKube(tmp_path_factory.mktemp("kube"))
     yield k
     k.down()
+    # A cluster left behind would be away for good, and every later test that goes a round would hear about it.
+    from app import models as m
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        jobs = [j.id for j in db.query(m.Job).filter(m.Job.deploy_kind == "kubernetes")]
+        db.query(m.Run).filter(m.Run.job_id.in_(jobs)).delete()
+        for x in [*db.query(m.Job).filter(m.Job.id.in_(jobs)), *db.query(m.Cluster)]:
+            db.delete(x)
+        db.commit()
+    ops_kit.wipe()
 
 
 @pytest.fixture(autouse=True)

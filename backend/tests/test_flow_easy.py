@@ -138,18 +138,20 @@ def _host(n: int, seen: float | None = 0.0, **info) -> m.Host:
                   agent_id=None if seen is None else f"a{n}", agent_seen=None if seen is None else now - seen, agent_info=info)
 
 
+# each server: (its number, seconds since it was heard from; None without an agent). Made in the test, not here: a whole
+# run of the tests takes longer than a server counts as just seen.
 @pytest.mark.parametrize("hosts,state,word", [
     ([], "block", "서버가 없어요"),
-    ([_host(1), _host(2)], "pass", "2대 모두"),
-    ([_host(1), _host(2, 900)], "warn", "web-2"),
-    ([_host(1, 900), _host(2, 900)], "block", "모두 연결돼 있지 않아요"),
-    ([_host(1, 120), _host(2, 900)], "warn", "2대 중 2대"),  # may be back in a moment
-    ([_host(1, None)], "block", "에이전트가 없어요"),
-    ([_host(1), _host(2, None)], "warn", "빼고"),
+    ([(1, 0), (2, 0)], "pass", "2대 모두"),
+    ([(1, 0), (2, 900)], "warn", "web-2"),
+    ([(1, 900), (2, 900)], "block", "모두 연결돼 있지 않아요"),
+    ([(1, 120), (2, 900)], "warn", "2대 중 2대"),  # may be back in a moment
+    ([(1, None)], "block", "에이전트가 없어요"),
+    ([(1, 0), (2, None)], "warn", "빼고"),
 ])
 def test_servers(monkeypatch, hosts, state, word):
     monkeypatch.setattr(executor, "simulated", lambda: False)
-    got = preflight.servers(m.Job(name="x", run_user=None), m.Inventory(name="i", ssh_user="deploy"), hosts, time.time())
+    got = preflight.servers(m.Job(name="x", run_user=None), m.Inventory(name="i", ssh_user="deploy"), [_host(*h) for h in hosts], time.time())
     assert got["state"] == state and word in got["reason"]
     assert got["todo"] or state == "pass"
 
