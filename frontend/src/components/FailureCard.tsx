@@ -24,6 +24,14 @@ export interface AiAnswer {
   model: string;
   demo: boolean;
 }
+/** What the AI wrote by itself when the problem was noticed (관리 › AI › 문제가 생기면 먼저 살펴보기). */
+interface Advice {
+  state: "asking" | "done" | "failed" | "limit";
+  summary?: string;
+  next?: string;
+  sure?: boolean;
+  demo: boolean;
+}
 interface Explained {
   run: number | null;
   what: string;
@@ -34,6 +42,7 @@ interface Explained {
   resolved: { run: number | null; ok: boolean; text: string } | null;
   actions: CardAction[];
   ai?: { on: boolean; demo: boolean; answer: AiAnswer | null };
+  advice?: Advice | null;
 }
 
 const ICONS: Record<CardAction["kind"], IconName> = { go: "arrow", retry: "refresh", rollback: "undo", run: "history" };
@@ -51,6 +60,7 @@ export function FailureCard({ no, onClose, log }: { no: number; onClose: () => v
   if (!data) return null; // still loading, or nothing to say: the log below is there either way
   return (
     <section aria-label="실패 설명" className="flex-none max-h-[55%] overflow-auto scroll-soft border-b border-line bg-bad-soft/40 px-5 py-4 animate-fade">
+      {data.advice && <AdviceBox a={data.advice} />}
       <Explanation c={data} onClose={onClose} wide />
       {data.ai?.on && <AskAi no={no} first={data.ai.answer} />}
     </section>
@@ -63,8 +73,34 @@ export function EventCard({ id, onClose }: { id: number; onClose: () => void }) 
   if (!data) return null;
   return (
     <section aria-label="문제 설명" className="rounded-xl bg-surface-2 p-4">
+      {data.advice && <AdviceBox a={data.advice} />}
       <Explanation c={data} onClose={onClose} />
     </section>
+  );
+}
+
+const NO_ADVICE = {
+  asking: "AI가 기록을 살펴보고 있어요. 잠시 뒤에 보여요.",
+  failed: "AI가 답하지 못해서 기본 설명만 보여 드려요.",
+  limit: "한 시간에 AI에게 물어볼 수 있는 횟수를 다 써서 기본 설명만 보여 드려요.",
+};
+
+function AdviceBox({ a }: { a: Advice }) {
+  if (a.state !== "done") return <p className="mt-0 mb-3 text-[12.5px] text-muted">{NO_ADVICE[a.state]}</p>;
+  return (
+    <div className="mb-3.5 rounded-xl bg-surface shadow-xs px-4 py-3 text-[13px] leading-relaxed">
+      <div className="flex items-center gap-2 mb-1">
+        <Icon name="wand" className="size-3.5 text-accent" />
+        <strong className="text-[12.5px]">AI가 살펴봤어요</strong>
+        {a.demo && <DemoChip />}
+        {!a.sure && <Chip>확실하지 않아요</Chip>}
+      </div>
+      <p className="m-0">{a.summary}</p>
+      <p className="mt-1 mb-0">
+        <strong className="font-semibold">권하는 일</strong> {a.next}
+      </p>
+      <p className="mt-1.5 mb-0 text-[11.5px] text-faint">AI는 제안만 해요. 틀릴 수 있으니 확인하고 진행해 주세요.</p>
+    </div>
   );
 }
 

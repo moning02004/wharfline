@@ -27,7 +27,7 @@ from .. import store as s
 from ..ops import act, rules
 from ..routers import deploy
 from ..routers import ops as ops_routes
-from . import explain, scrub
+from . import advice, explain, scrub
 
 
 class ToolError(Exception):
@@ -174,7 +174,8 @@ def list_events(db: Session, who: m.Member, a: NoArgs, hide: scrub.Scrubber) -> 
     for e in ops_routes.open_events(db, who):
         card = explain.event_card(db, e, who, hide)
         out.append({"id": e.id, "kind": e.kind, "severity": e.severity, "title": e.title, "text": (e.detail or {}).get("text", ""), "since": when(e.opened_at),
-                    "run_no": e.run_no, "why": card["why"] if card else "", "what_to_do": card["fix"] if card else ""})
+                    "run_no": e.run_no, "why": card["why"] if card else "", "what_to_do": card["fix"] if card else "",
+                    **({"ai_says": x["ai"]} if (x := advice.short(db, e, who)) else {})})
     return {"events": out, "auto_ops_paused": bool(rules.pause_state(db))}
 
 

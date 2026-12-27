@@ -40,6 +40,19 @@ def test_a_connection_test_is_one_small_question():
     assert not {"temperature", "top_p", "thinking", "tool_choice"} & set(body)
 
 
+def test_every_request_is_counted_also_one_that_fails():
+    said, seen = {"what": "a", "why": "b", "steps": ["c"], "sure": True}, []
+    body = message(text(json.dumps(said)))
+    body[1]["usage"] = {"input_tokens": 10, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 30, "output_tokens": 7}
+    ai, _ = claude(body, message(text("not json")), (529, {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}))
+    ai.used = lambda *a, **kw: seen.append((a, kw))
+    ai.explain("s", "q")
+    for ask in (lambda: ai.explain("s", "q"), ai.test):
+        with pytest.raises(provider.AiError):
+            ask()
+    assert seen == [(("explain", "claude-opus-5-6", 240, 7), {}), (("explain", "claude-opus-5-6"), {"failed": True}), (("test", "claude-opus-5-6"), {"failed": True})]
+
+
 def test_haiku_has_no_fallback():
     ai, sent = claude(message(text("네")), model="claude-haiku-5-5")
     ai.test()
@@ -52,6 +65,13 @@ def test_an_explanation_comes_back_in_its_shape():
     assert ai.explain("sys", "question").model_dump() == said
     out = sent[0][1]["output_config"]
     assert out["effort"] == "medium" and out["format"]["type"] == "json_schema" and sent[0][1]["system"] == "sys"
+
+
+def test_advice_is_one_quick_question():
+    said = {"summary": "a", "next": "b", "sure": False}
+    ai, sent = claude(message(text(json.dumps(said))))
+    assert ai.advise("sys", "question").model_dump() == said
+    assert sent[0][1]["output_config"]["effort"] == "low" and sent[0][0].extensions["timeout"]["read"] == provider.ADVICE_TIMEOUT
 
 
 @pytest.mark.parametrize("answer", [message(stop="refusal"), message(text('{"what": "a'), stop="max_tokens"), message(text("not json")), message(text("{}"), stop="schema_enforcement_failed")])

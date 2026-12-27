@@ -181,6 +181,12 @@ export default function Dashboard() {
                     {a.title}
                   </button>
                   <div className="text-[12.5px] text-muted truncate">{a.sub}</div>
+                  {a.ai && (
+                    <div className="mt-0.5 text-[12.5px] line-clamp-2" title={`${a.ai.summary} ${a.ai.next}`}>
+                      <Icon name="wand" className="inline size-3.5 mr-1 -mt-0.5 text-accent" />
+                      <span className="text-muted">{a.ai.demo ? "AI가 권하는 일(예시 응답)" : "AI가 권하는 일"}</span> {a.ai.next}
+                    </div>
+                  )}
                 </div>
                 {a.kind === "approval" && a.run && can("approve") ? (
                   <ApprovalButtons no={a.run} />

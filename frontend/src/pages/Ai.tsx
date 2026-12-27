@@ -4,13 +4,16 @@ import { useApi, useApp } from "../lib/app";
 import { since, stamp } from "../lib/time";
 import { DemoChip } from "../components/FailureCard";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Banner, Button, Card, CardHeader, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Select, Switch, TableWrap } from "../components/ui";
+import { Banner, Button, Card, CardHeader, Check, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Seg, Select, Switch, TableWrap } from "../components/ui";
 
 interface AiSettings {
   on: boolean;
   provider: "anthropic";
   model: string;
   mcp: boolean;
+  events: boolean;
+  eventsNotify: boolean;
+  perHour: number;
   hasKey: boolean;
   demo: boolean;
   models: { id: string; label: string; note: string }[];
@@ -156,6 +159,31 @@ function Settings() {
         </div>
       </Card>
       <Card>
+        <CardHeader title="문제가 생기면 AI가 먼저 살펴보기" sub="배포 실패, 서버 끊김 같은 문제를 알아채면 AI가 요약과 할 일 하나를 적어 줘요.">
+          <Switch
+            checked={data.events}
+            disabled={busy || (!data.events && !data.on)}
+            onChange={(events) => save({ events }, events ? "지금부터 생기는 문제를 AI가 살펴봐요" : "문제가 생겨도 AI에게 묻지 않아요")}
+            label="문제가 생기면 AI가 먼저 살펴보기"
+          />
+        </CardHeader>
+        <div className="p-5 flex flex-col gap-4">
+          {!data.on && <Banner icon="info" title="위의 AI 설명과 도우미를 먼저 켜 주세요" />}
+          {data.events && (
+            <Check
+              checked={data.eventsNotify}
+              onChange={(eventsNotify) => !busy && save({ eventsNotify }, eventsNotify ? "AI 요약을 알림으로도 보내요" : "AI 요약은 화면에만 보여요")}
+              title="AI 요약을 알림으로 한 번 더 보내기"
+              desc="문제 알림은 바로 가고, 요약이 준비되면 한 줄을 이어서 보내요. 끄면 화면에만 보여요."
+            />
+          )}
+          <PerHour key={data.perHour} value={data.perHour} busy={busy} onSave={(perHour) => save({ perHour }, "한도를 저장했어요")} />
+          <Hint className="max-w-[72ch]">
+            관련 실행 로그, 최근 배포, 서버 상태를 비밀값을 가린 뒤 보내요. 답은 대시보드와 문제 상세에 보여요. 문제 알림은 AI를 기다리지 않고 바로 가요. AI는 제안만 하고 배포나 되돌리기는 하지 않아요.
+          </Hint>
+        </div>
+      </Card>
+      <Card>
         <CardHeader title="외부 AI 연결 허용" sub="Claude Code 같은 AI 도구가 API 토큰으로 Wharfline을 보고, 배포를 부탁할 수 있어요.">
           <Switch
             checked={data.mcp}
@@ -168,8 +196,104 @@ function Settings() {
           연결한 AI는 토큰을 만든 사람의 역할만큼만 할 수 있어요. 운영 보호 작업은 Owner의 토큰이라도 항상 사람이 승인해야 배포돼요. 한 일은 모두 활동 기록에 "AI(토큰 이름)"으로 남아요.
         </p>
       </Card>
+      <Usage />
       {data.mcp && <Tokens />}
     </>
+  );
+}
+
+interface Used {
+  calls: number;
+  failed: number;
+  sent: number;
+  got: number;
+}
+interface UsageView {
+  demo: boolean;
+  features: (Used & { key: string; label: string })[];
+  total: Used;
+}
+const count = (n: number) => n.toLocaleString("ko-KR");
+
+/** How often Wharfline asked the AI, and the tokens that took. */
+function Usage() {
+  const [days, setDays] = useState<"7" | "30" | "90">("30");
+  const { data } = useApi<UsageView>(`/ai/usage?days=${days}`);
+  const row = (x: Used) => (
+    <>
+      <td className="text-right tabular-nums">
+        {count(x.calls)}
+        {x.failed > 0 && <span className="text-muted"> (실패 {count(x.failed)})</span>}
+      </td>
+      <td className="text-right tabular-nums">{count(x.sent)}</td>
+      <td className="text-right tabular-nums">{count(x.got)}</td>
+    </>
+  );
+  return (
+    <Card>
+      <CardHeader title="사용량" sub="Wharfline이 AI에게 물어본 횟수와 토큰(글자를 세는 단위)이에요. 토큰만큼 요금이 나와요.">
+        {data?.demo && <DemoChip />}
+        <Seg
+          value={days}
+          onChange={setDays}
+          options={[
+            { value: "7", label: "7일" },
+            { value: "30", label: "30일" },
+            { value: "90", label: "90일" },
+          ]}
+        />
+      </CardHeader>
+      {!data ? (
+        <Loading />
+      ) : data.total.calls === 0 ? (
+        <Empty>이 기간에는 AI에게 물어본 적이 없어요.</Empty>
+      ) : (
+        <TableWrap>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>기능</th>
+                <th className="text-right!">물어본 횟수</th>
+                <th className="text-right!">보낸 토큰</th>
+                <th className="text-right!">받은 토큰</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.features.map((f) => (
+                <tr key={f.key}>
+                  <td>{f.label}</td>
+                  {row(f)}
+                </tr>
+              ))}
+              <tr className="font-semibold">
+                <td>합계</td>
+                {row(data.total)}
+              </tr>
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      <p className="m-0 px-5 py-3 text-[12px] text-muted">실패한 요청의 토큰은 세지 못해요. 외부 AI 연결로 쓴 양은 그 AI의 계정에서 나가서 여기에 없어요. 정확한 요금은 Claude Console에서 확인해 주세요.</p>
+    </Card>
+  );
+}
+
+function PerHour({ value, busy, onSave }: { value: number; busy: boolean; onSave: (n: number) => void }) {
+  const [text, setText] = useState(String(value));
+  const n = Number(text);
+  const ok = /^\d+$/.test(text) && n >= 1 && n <= 200;
+  return (
+    <Field label="한 시간에 물어보는 횟수" htmlFor="ai-per-hour" hint="같은 문제는 한 번만 물어봐요. 한도를 넘으면 정해진 규칙으로 설명해요.">
+      <span className="flex items-center gap-2">
+        <Input id="ai-per-hour" inputMode="numeric" className="max-w-[96px]" value={text} aria-invalid={!ok} onChange={(e) => setText(e.target.value.trim())} />
+        <span className="text-[13px] text-muted">번까지 (1~200)</span>
+        {n !== value && (
+          <Button disabled={busy || !ok} onClick={() => onSave(n)}>
+            저장
+          </Button>
+        )}
+      </span>
+    </Field>
   );
 }
 

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from .. import authn, githooks
 from .. import models as m
 from .. import store as s
+from ..ai import tokens
 from ..db import get_db
 from ..deps import require, require_login, require_owner, require_sudo, viewer
 
@@ -50,6 +51,8 @@ def set_role(email: str, body: RoleIn, db: Session = Depends(get_db)):
     if member.role == "Owner" and owners <= 1:
         raise HTTPException(400, "Owner가 한 명은 있어야 해요. 다른 멤버를 먼저 Owner로 바꿔 주세요.")
     s.log_act(db, "역할 변경", f"{member.name} · {member.role} → {body.role}", "warn" if "Owner" in (member.role, body.role) else "ok")
+    if s.ROLES.index(body.role) > s.ROLES.index(member.role):
+        tokens.revoke_all(db, member, "역할이 낮아짐")
     member.role = body.role
     db.commit()
     return member.to_dict()
@@ -392,7 +395,8 @@ def delete_member(email: str, db: Session = Depends(get_db)):
         if member.email in (ed.get("members") or []):
             job.editors = {**ed, "members": [x for x in ed["members"] if x != member.email]}
     s.log_act(db, "멤버 삭제", f"{member.name} · {member.email} · {member.role}", "warn")
-    db.delete(member)  # login sessions and group memberships cascade
+    tokens.revoke_all(db, member, "멤버 삭제")
+    db.delete(member)  # login sessions, API tokens and group memberships cascade
     db.commit()
     return {"ok": True}
 
@@ -414,5 +418,6 @@ def reset_password(email: str, body: ResetPasswordIn, db: Session = Depends(get_
         member.recovery_codes, member.tfa_last_step = [], None
     db.execute(delete(m.LoginSession).where(m.LoginSession.member_email == member.email))
     s.log_act(db, "비밀번호 재설정", f"{member.name}" + (" · 2단계 인증 해제" if body.clearTfa else ""), "warn")
+    tokens.revoke_all(db, member, "비밀번호 재설정")
     db.commit()
     return {"password": temp, "member": member.to_dict()}

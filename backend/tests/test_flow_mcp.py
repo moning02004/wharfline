@@ -90,6 +90,61 @@ def test_a_token_stops_working(client, token, login):
     assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Bearer")
 
 
+def revoked() -> list[str]:
+    return [obj for _, action, obj, _ in last_activity(6) if action == "API 토큰 폐기"]
+
+
+@pytest.fixture
+def helper(client, job, login):
+    """A member of their own with two tokens, and one of the Owner's that must stay."""
+    from app import authn
+    from app import models as m
+    from app.ai import tokens
+    from app.db import SessionLocal
+
+    email = "token-helper@acme.kr"
+    with SessionLocal() as db:
+        db.query(m.Activity).filter_by(action="API 토큰 폐기").delete()
+        who = m.Member(email=email, name="토큰 도우미", role="Deployer", last="-", password_hash=authn.hash_password("x" * 12))
+        db.add(who)
+        db.flush()
+        mine = [tokens.create(db, who, f"t{n}", "run", 30)[1] for n in range(2)]
+        owner = tokens.create(db, db.get(m.Member, OWNER), "owner", "read", 30)[1]
+        db.commit()
+    works = lambda t: rpc(client, t, "ping").status_code == 200  # noqa: E731
+    assert all(works(t) for t in [*mine, owner])
+    login(OWNER, sudo=True)
+    yield email, lambda: ([works(t) for t in mine], works(owner))
+    with SessionLocal() as db:
+        if who := db.get(m.Member, email):
+            db.delete(who)
+            db.commit()
+
+
+def test_a_lower_role_ends_the_members_tokens_and_a_higher_one_does_not(client, helper):
+    email, works = helper
+    assert client.put(f"/api/members/{email}/role", json={"role": "Admin"}).status_code == 200
+    assert works() == ([True, True], True)
+    assert client.put(f"/api/members/{email}/role", json={"role": "Viewer"}).status_code == 200
+    assert works() == ([False, False], True) and revoked() == ["토큰 도우미 · 2개 · 역할이 낮아짐"]
+    client.put(f"/api/members/{email}/role", json={"role": "Deployer"})
+    assert works() == ([False, False], True)  # they don't come back with the role
+
+
+def test_a_password_reset_ends_the_members_tokens(client, helper):
+    email, works = helper
+    assert client.post(f"/api/members/{email}/password", json={}).status_code == 200
+    assert works() == ([False, False], True) and revoked() == ["토큰 도우미 · 2개 · 비밀번호 재설정"]
+    client.post(f"/api/members/{email}/password", json={})
+    assert len(revoked()) == 1  # nothing left to end, nothing to say
+
+
+def test_deleting_a_member_ends_their_tokens(client, helper):
+    email, works = helper
+    assert client.delete(f"/api/members/{email}").status_code == 200
+    assert works() == ([False, False], True) and revoked() == ["토큰 도우미 · 2개 · 멤버 삭제"]
+
+
 def test_the_cookie_is_no_way_in_and_the_token_no_way_elsewhere(client, token, login):
     t = token()
     assert client.get("/api/jobs", headers={"Authorization": f"Bearer {t['token']}"}).status_code == 401

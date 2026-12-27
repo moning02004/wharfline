@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary, Sequence, String, Table, Text, UniqueConstraint, event, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary, Sequence, String, Table, Text, UniqueConstraint, event, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -803,6 +803,38 @@ class AiAnswer(Base):
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.answer, "model": self.model, "demo": self.demo, "at": self.created_at}
+
+
+class OpsAdvice(Base):
+    """What an AI wrote on an event of 자동 대응 (app/ai/advice.py). One row per event, so it is asked once.
+
+    new → asking → done | failed; limit: the hour's questions were used up. The last two show the rules' explanation.
+    """
+
+    __tablename__ = "ops_advice"
+    event_id: Mapped[int] = mapped_column(ForeignKey("ops_events.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    state: Mapped[str] = mapped_column(String(8))
+    answer: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # {summary, next, sure}
+    model: Mapped[str] = mapped_column(String(64), default="", server_default=text("''"))
+    demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    job_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))  # who may read it: someone who sees all of these
+    tell: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # a second message with the answer is still to be sent
+    created_at: Mapped[float] = mapped_column(Float)
+    asked_at: Mapped[float | None] = mapped_column(Float, index=True)  # None: the AI wasn't asked
+
+
+class AiUsage(Base):
+    """How much the AI was used on a day (app/ai/usage.py). Numbers only."""
+
+    __tablename__ = "ai_usage"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    feature: Mapped[str] = mapped_column(String(16), primary_key=True)  # explain | advice | chat | test
+    model: Mapped[str] = mapped_column(String(64), primary_key=True)
+    demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    failed: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    sent: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))  # tokens the AI read
+    got: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))  # tokens it wrote
 
 
 class ApiToken(Base):
