@@ -112,6 +112,7 @@ def test_operator_manages_no_resources_or_members(client, login, operator):
     assert client.post("/api/members/import", json={"text": "g, a@b.com, A"}).status_code == 403
     assert client.delete(f"/api/members/{DEPLOYER}").status_code == 403
     assert _forbidden(client.put("/api/security/brand", json={"name": "x"}))
+    assert _forbidden(client.get("/api/ops/rules")) and _forbidden(client.post("/api/ops/pause", json={}))
 
 
 # ---------- environment variables ----------
