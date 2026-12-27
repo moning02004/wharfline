@@ -111,7 +111,8 @@ function Explanation({ c, onClose, wide }: { c: Explained; onClose: () => void; 
   const act = async (a: CardAction) => {
     try {
       if (a.kind === "retry" || a.kind === "rollback") {
-        const job = await api.get<Job>(`/jobs/${a.jobId}`);
+        const job = (await api.get<Job[]>("/jobs")).find((j) => j.id === a.jobId); // there is no GET for one job
+        if (!job) throw new Error("이 작업을 찾을 수 없어요.");
         onClose();
         confirm(job, { tag: a.tag === "-" ? undefined : a.tag, rollback: a.kind === "rollback" });
       } else {
