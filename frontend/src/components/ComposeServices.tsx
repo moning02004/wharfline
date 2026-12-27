@@ -11,28 +11,154 @@ import { Button, Card, CardHeader, Chip, Dot, Empty, TableWrap, cx } from "./ui"
 
 /* ---------- 배포 방식: 그대로 교체 / 전부 내렸다가 다시 올리기 ---------- */
 
-/** Also in backend/app/composeup.py (LABELS). */
-export const UP_MODES: Record<UpMode, { label: string; desc: string }> = {
-  replace: { label: "그대로 교체", desc: "바뀐 서비스만 새로 시작해요. 멈추는 시간이 짧아요." },
-  down: { label: "전부 내렸다가 다시 올리기", desc: "모든 서비스를 내린 뒤 처음부터 다시 띄워요. 그동안 서비스가 멈춰요. 꼬였을 때 깨끗하게 시작하고 싶으면 골라요. 저장된 데이터(볼륨)는 지우지 않아요." },
+/** Also in backend/app/composeup.py (LABELS). `stops`: what is away for a while, the one thing that sets the three apart. */
+export const UP_MODES: Record<UpMode, { label: string; desc: string; stops: string; tone: "neutral" | "warn" | "bad" }> = {
+  replace: { label: "그대로 교체", stops: "바뀐 서비스만 잠깐 멈춤", tone: "neutral", desc: "버전이나 설정이 바뀐 서비스만 새로 시작해요. 보통은 이걸로 충분해요." },
+  some: { label: "고른 서비스만 내렸다가 올리기", stops: "고른 서비스가 멈춤", tone: "warn", desc: "문제가 있는 서비스를 골라 먼저 내리고 새로 만들어요. 고르지 않은 서비스는 ‘그대로 교체’와 같아요." },
+  down: { label: "전부 내렸다가 다시 올리기", stops: "모든 서비스가 멈춤", tone: "bad", desc: "멀쩡한 서비스까지 모두 내린 뒤 처음부터 다시 띄워요. 서비스를 골라 내려도 풀리지 않을 때 써요." },
 };
+export const UP_KEEPS = "어느 방식이든 새 이미지를 받은 뒤에 내리고, 저장된 데이터(볼륨)는 지우지 않아요.";
+
+/** "고른 서비스만 내렸다가 올리기 (be, cron)" */
+export const upModeText = (mode: UpMode, down?: string[] | null) => UP_MODES[mode].label + (mode === "some" && down?.length ? ` (${down.join(", ")})` : "");
 
 /** Whether steps being typed start containers with docker compose, and can take them down first. The server decides (app/composeup.py). */
 export const usesCompose = (steps: { run: string }[]) => steps.some((s) => /^[^#\n]*\bdocker[- ]+compose\b[^\n#]*\sup(?![\w-])/m.test(s.run.replace(/\\\n/g, "  ")));
 
-export function UpModeField({ value, onChange, usual, disabled }: { value: UpMode; onChange: (v: UpMode) => void; /** The job's own way, when this is for one run. */ usual?: UpMode; disabled?: boolean }) {
+/** One service that can be picked to go down first. `needs`: what it depends on; `now`: how it is on the servers. */
+interface Choice {
+  name: string;
+  needs: string[];
+  now?: ComposeService;
+}
+export interface DownChoices {
+  list: Choice[] | null; // null: still asking
+  bad: string[]; // the ones that are down now
+}
+
+const worst = (rows: ComposeService[]) => rows.find((x) => x.state === "bad") ?? rows.find((x) => x.state === "wait") ?? rows[0];
+
+/** The services to pick from: those of the compose file (as typed, or the job's saved one), with how each is on the servers now. */
+export function useDownChoices(jobId: string | null, typed: { path: string; content?: string }[] | null, on = true): DownChoices {
+  const [file, setFile] = useState<{ name: string; needs: string[]; optional: boolean }[] | null | undefined>(undefined);
+  const [now, setNow] = useState<Omit<RunServices, "summary" | "changed"> | null | undefined>(jobId ? undefined : null);
+  const body = typed?.length ? JSON.stringify(typed.map((f) => ({ path: f.path, content: f.content ?? "" }))) : "";
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    const t = setTimeout(
+      () =>
+        (body ? api.post<typeof file>("/compose/services", { files: JSON.parse(body) }) : jobId ? api.get<typeof file>(`/jobs/${jobId}/compose-services`) : Promise.resolve(null)).then(
+          (r) => live && setFile(r ?? null),
+          () => live && setFile(null),
+        ),
+      body ? 300 : 0,
+    );
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [jobId, body, on]);
+  useEffect(() => {
+    if (!on || !jobId) return;
+    let live = true;
+    api.get<Omit<RunServices, "summary" | "changed">>(`/jobs/${jobId}/services`).then(
+      (r) => live && setNow(r),
+      () => live && setNow(null), // the names are enough to go on
+    );
+    return () => {
+      live = false;
+    };
+  }, [jobId, on]);
+  const there = new Map<string, ComposeService[]>();
+  for (const x of (now?.servers ?? []).flatMap((srv) => srv.services)) there.set(x.service, [...(there.get(x.service) ?? []), x]);
+  const missing = (now?.servers ?? []).flatMap((srv) => srv.missing);
+  if (file === undefined || (file === null && now === undefined)) return { list: null, bad: [] };
+  const names = file ? file.filter((x) => !x.optional || there.has(x.name)) : [...new Set([...there.keys(), ...missing])].sort().map((name) => ({ name, needs: [] }));
+  const list = names.map((x) => ({ name: x.name, needs: x.needs, now: there.has(x.name) ? worst(there.get(x.name)!) : undefined }));
+  return { list, bad: list.filter((x) => x.now?.state === "bad").map((x) => x.name) };
+}
+
+const josa = (word: string, withEnd: string, without: string) => {
+  const c = word.charCodeAt(word.length - 1) - 0xac00;
+  return word + (c >= 0 && c < 11172 && c % 28 ? withEnd : without);
+};
+
+function PickServices({ choices, picked, onPick, disabled }: { choices: DownChoices; picked: string[]; onPick: (v: string[]) => void; disabled?: boolean }) {
+  if (!choices.list) return <p className="m-0 text-[12.5px] text-muted">서비스 목록을 불러오고 있어요…</p>;
+  const gone = picked.filter((n) => !choices.list!.some((x) => x.name === n));
+  const rows: (Choice & { gone?: boolean })[] = [...choices.list, ...gone.map((name) => ({ name, needs: [], gone: true }))];
+  if (!rows.length) return <p className="m-0 text-[12.5px] text-muted">고를 수 있는 서비스를 찾지 못했어요. compose 파일이 서버에만 있다면 한 번 배포한 뒤에 고를 수 있어요.</p>;
+  // Compose leaves the services that depend on a picked one alone: it neither stops nor restarts them (app/composeup.py).
+  const touched = picked.map((n) => ({ n, by: choices.list!.filter((x) => x.needs.includes(n) && !picked.includes(x.name)).map((x) => x.name) })).filter((x) => x.by.length);
   return (
-    <div role="radiogroup" aria-label="배포 방식" className="rounded-xl border border-line divide-y divide-line overflow-hidden">
-      {(["replace", "down"] as const).map((m) => (
-        <label key={m} className={cx("flex items-start gap-2.5 px-3.5 py-2.5 text-[13px]", disabled ? "opacity-60" : "cursor-pointer hover:bg-hover", value === m && "bg-surface-2")}>
-          <input type="radio" className="mt-[3px] accent-(--accent) size-3.5" checked={value === m} disabled={disabled} onChange={() => onChange(m)} />
-          <span className="min-w-0 break-keep">
-            <span className="font-medium">{UP_MODES[m].label}</span>
-            {usual === m && <span className="text-muted text-[12px]"> · 이 작업의 기본</span>}
-            <span className="block text-[12px] text-muted mt-px">{UP_MODES[m].desc}</span>
-          </span>
-        </label>
+    <div className="flex flex-col gap-2">
+      <div role="group" aria-label="내릴 서비스" className="rounded-lg border border-line bg-surface divide-y divide-line overflow-hidden">
+        {rows.map((x) => (
+          <label key={x.name} className={cx("flex items-center gap-2.5 px-3 py-1.5 text-[13px]", !disabled && "cursor-pointer hover:bg-hover")}>
+            <input
+              type="checkbox"
+              className="accent-(--accent) size-3.5"
+              checked={picked.includes(x.name)}
+              disabled={disabled}
+              onChange={(e) => onPick(e.target.checked ? [...picked, x.name] : picked.filter((n) => n !== x.name))}
+            />
+            <span className="font-medium min-w-[72px] break-all">{x.name}</span>
+            {x.gone ? <Dot tone="bad">compose 파일에 없어요. 체크를 풀어 주세요</Dot> : x.now && <Dot tone={TONE[x.now.state]}>{x.now.text}</Dot>}
+          </label>
+        ))}
+      </div>
+      {!picked.length && <p className="m-0 text-[12px] text-warn">내릴 서비스를 하나 이상 골라 주세요.</p>}
+      {touched.map(({ n, by }) => (
+        <p key={n} className="m-0 text-[12px] text-warn break-keep">
+          {josa(by.join(", "), "은", "는")} {josa(n, "을", "를")} 쓰는 서비스예요. 꺼지지는 않지만, {josa(n, "이", "가")} 다시 뜰 때까지 연결이 끊겨 오류가 날 수 있어요. 저절로 다시 시작되지도 않으니, 함께 새로 시작하려면 같이 골라 주세요.
+        </p>
       ))}
+    </div>
+  );
+}
+
+export function UpModeField({ value, onChange, picked, onPick, choices, usual, disabled }: {
+  value: UpMode;
+  onChange: (v: UpMode) => void;
+  /** The services "some" takes down first. */
+  picked: string[];
+  onPick: (v: string[]) => void;
+  choices: DownChoices;
+  /** The job's own way, when this is for one run. */
+  usual?: UpMode;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div role="radiogroup" aria-label="배포 방식" className="rounded-xl border border-line divide-y divide-line overflow-hidden">
+        {(["replace", "some", "down"] as const).map((m) => (
+          <div key={m} className={cx(value === m && "bg-surface-2")}>
+            <label className={cx("flex items-start gap-2.5 px-3.5 py-2.5 text-[13px]", disabled ? "opacity-60" : "cursor-pointer hover:bg-hover")}>
+              <input type="radio" className="mt-[3px] accent-(--accent) size-3.5" checked={value === m} disabled={disabled} onChange={() => onChange(m)} />
+              <span className="min-w-0 flex-1 break-keep">
+                <span className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                  <span className="font-medium">{UP_MODES[m].label}</span>
+                  {usual === m && <span className="text-muted text-[12px]">이 작업의 기본</span>}
+                  <span className="ml-auto"><Chip tone={UP_MODES[m].tone}>{UP_MODES[m].stops}</Chip></span>
+                </span>
+                <span className="block text-[12px] text-muted mt-px">{UP_MODES[m].desc}</span>
+              </span>
+            </label>
+            {m === "some" && value === "some" && (
+              <div className="pl-[38px] pr-3.5 pb-3">
+                <PickServices choices={choices} picked={picked} onPick={onPick} disabled={disabled} />
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {usual && value === "replace" && choices.bad.length > 0 && (
+        <p className="m-0 text-[12px] text-warn break-keep">
+          지금 {josa(choices.bad.join(", "), "이", "가")} 정상이 아니에요. ‘그대로 교체’는 버전이나 설정이 바뀌지 않은 서비스를 새로 만들지 않아요. 새로 만들려면 ‘고른 서비스만 내렸다가 올리기’를 골라 주세요.
+        </p>
+      )}
+      <p className="m-0 text-[12px] text-muted">{UP_KEEPS}</p>
     </div>
   );
 }

@@ -130,7 +130,8 @@ class Plan:
     watch: dict[str, Any] | None = None  # 올린 뒤 지켜보기, part of the same step (verify.watch_plan)
     compose: dict[str, Any] | None = None  # the job, when its steps run docker compose: its services can be looked at (app/composestate.py)
     app: str = ""  # the job's name as a folder or project name
-    up_mode: str | None = None  # replace | down (app/composeup.py)
+    up_mode: str | None = None  # replace | some | down (app/composeup.py)
+    down_services: list[str] | None = None  # the picked ones of "some"
     t0: float = field(default_factory=time.time)  # when the run began
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
@@ -276,12 +277,13 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
         row = db.get(m.Job, job["id"])
         plan.script = list(job["script"] or [])
         if composeup.uses(plan.script):
-            plan.compose, plan.up_mode = job, composeup.mode_of(job, job.get("runMode"))
-            if plan.up_mode == "down":
-                if not composeup.can_down(plan.script):
-                    raise PlanError(composeup.CANNOT)
-                plan.script = composeup.with_down(plan.script)
+            plan.compose = job
+            plan.up_mode, plan.down_services = composeup.way_of(job, job.get("runMode"), job.get("runDown"))
         plan.files = [dict(f) for f in (row.files if row else None) or []]
+        fresh = bool(row and row.compose and row.repo)  # its compose file is read again when it runs (refresh_compose)
+        if bad := composeup.problem(plan.script, plan.up_mode, plan.down_services, None if fresh else service_names(plan.files)):
+            raise PlanError(bad)
+        plan.script = composeup.applied(plan.script, plan.up_mode, plan.down_services)
         bad = bundles.image_line_problem(plan.files)
         if bad:
             raise PlanError(bad)
@@ -1299,6 +1301,11 @@ def compose_ref_tag(job: dict, tag: str) -> str:
     return next((t for t in pinned if t and t not in ("latest", "-")), "")
 
 
+def service_names(files: list[dict]) -> list[str] | None:
+    found = bundles.compose_services(files)
+    return None if found is None else [x["name"] for x in found]
+
+
 async def refresh_compose(plan: Plan, out: Out) -> bool:
     """Replace the job's saved compose file with the repo's, at the deployed version when the repo has that tag."""
     repo, path = plan.repo, plan.compose_path
@@ -1316,7 +1323,8 @@ async def refresh_compose(plan: Plan, out: Out) -> bool:
             return False
         base = path.rsplit("/", 1)[-1]
         plan.files = [{"path": base if bundles.is_compose_name(base) else COMPOSE_FILE, "content": content}]
-        bad = bundles.image_line_problem(plan.files)
+        bad = bundles.image_line_problem(plan.files) or (
+            composeup.problem(plan.compose["script"], plan.up_mode, plan.down_services, service_names(plan.files)) if plan.compose else "")
         if bad:
             out.line("r", f"✘ {bad}")
             return False

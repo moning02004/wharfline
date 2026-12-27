@@ -1,12 +1,16 @@
-"""배포 방식 of a job that deploys with docker compose: replace what changed (as always), or take everything down first.
+"""배포 방식 of a job that deploys with docker compose: replace what changed (as always), or take some or all of it down first.
 
   replace   `docker compose up -d` as the job's steps say: only what changed starts again
+  some      right before the first `up`, the picked services are stopped and their containers removed; the rest as in replace
   down      right before the first `up`, everything is taken down; then the same steps go on
 
-"down" never deletes data. It has no `-v`, and Docker's own trap is looked for: a volume without a name (an image's
+Neither ever deletes data. It has no `-v`, and Docker's own trap is looked for: a volume without a name (an image's
 VOLUME nobody mounted) belongs to its container, so after a plain `down` the new container would start empty. When a
 service has one, everything is stopped and made anew instead, which keeps those volumes.
 Nothing is taken down before the new images are there: a tag that doesn't exist must not cost the running service.
+
+What Compose does with the services that depend on a picked one (looked at with 2.31): nothing. They keep running, lose their
+connection while it is away, and are not started again when it is back, not even with `restart: true`.
 """
 
 from __future__ import annotations
@@ -16,10 +20,12 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-MODES = ("replace", "down")
-LABELS = {"replace": "그대로 교체", "down": "전부 내렸다가 다시 올리기"}
-CANNOT = ("이 작업은 ‘전부 내렸다가 다시 올리기’를 쓸 수 없어요. 단계 안에 모든 서비스를 올리는 docker compose up이 있어야 해요 "
+MODES = ("replace", "some", "down")
+LABELS = {"replace": "그대로 교체", "some": "고른 서비스만 내렸다가 올리기", "down": "전부 내렸다가 다시 올리기"}
+CANNOT = ("이 작업은 서비스를 내렸다가 올리는 방식을 쓸 수 없어요. 단계 안에 모든 서비스를 올리는 docker compose up이 있어야 해요 "
           "(예: docker compose up -d --remove-orphans).")
+NONE_PICKED = "내릴 서비스를 하나 이상 골라 주세요."
+SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # what Compose takes as a name; also keeps it a plain word in a shell
 
 UP = re.compile(r"""(?P<pre>^[ \t]*|&&[ \t]*|;[ \t]*)(?P<vars>(?:[A-Za-z_]\w*=[^\s;&|]*[ \t]+)*)
                     (?P<cmd>(?P<sudo>sudo[ \t]+(?:-[A-Za-z]+[ \t]+)*)?docker(?:-|[ \t]+)compose(?P<opts>[^\n;&|#]*?))[ \t]+up(?![\w-])(?P<rest>[^\n;&|#>]*)""", re.M | re.X)
@@ -88,18 +94,27 @@ def can_down(script: list[dict[str, str]] | None) -> bool:
     return bool(found) and any(u.whole and u.cmd == found[0].cmd for u in found)
 
 
-DOWN = r"""wharfline_docker() { @SUDO@docker "$@"; }
-wharfline_down() {
+# Shared by both ways: nothing goes down while the file can't be read or an image is missing.
+READY = r"""wharfline_docker() { @SUDO@docker "$@"; }
+wharfline_ready() {
   "$@" config -q || { echo "compose 파일을 읽을 수 없어서 아무것도 내리지 않았어요."; exit 1; }
   wl_need() { for wl_i in $("$@" config --images 2>/dev/null); do wharfline_docker image inspect "$wl_i" >/dev/null 2>&1 || return 0; done; return 1; }
   if wl_need "$@"; then
     "$@" pull -q || { if wl_need "$@"; then echo "새 이미지를 받지 못해서 아무것도 내리지 않았어요. 떠 있던 서비스는 그대로예요."; exit 1; fi; }
   fi
-  wl_ids=$("$@" ps -aq 2>/dev/null) || wl_ids=
+}
+wharfline_nameless() {
   wl_keep=
   if [ -n "$wl_ids" ]; then
     wl_keep=$(wharfline_docker inspect -f '{{$s := index .Config.Labels "com.docker.compose.service"}}{{range .Mounts}}{{if eq (print .Type) "volume"}}{{$s}} {{.Name}}{{println}}{{end}}{{end}}' $wl_ids 2>/dev/null | awk 'length($2) == 64 && $2 !~ /[^0-9a-f]/ {print $1}' | sort -u | tr '\n' ' ')
   fi
+}
+"""
+
+DOWN = READY + r"""wharfline_down() {
+  wharfline_ready "$@"
+  wl_ids=$("$@" ps -aq 2>/dev/null) || wl_ids=
+  wharfline_nameless
   if [ -n "$wl_keep" ]; then
     echo "이름 없는 볼륨에 데이터를 둔 서비스가 있어요: $wl_keep"
     echo "컨테이너를 지우면 그 데이터를 잃을 수 있어서, 모두 멈췄다가 볼륨을 이어받아 새로 만들어요."
@@ -113,17 +128,79 @@ wharfline_down() {
 """
 
 
-def with_down(script: list[dict[str, str]]) -> list[dict[str, str]]:
-    """The steps with everything taken down right before the first `up`. `show` is what the log says is run."""
+SOME = READY + r"""wharfline_down() {
+  wharfline_ready "$@"
+  wl_all=$("$@" config --services 2>/dev/null)
+  for wl_s in @PICKED@; do
+    printf '%s\n' "$wl_all" | grep -qxF -- "$wl_s" || { echo "$wl_s 서비스가 compose 파일에 없어서 아무것도 내리지 않았어요."; exit 1; }
+  done
+  wl_ids=
+  for wl_s in @PICKED@; do wl_ids="$wl_ids $("$@" ps -aq "$wl_s" 2>/dev/null)" || true; done
+  wl_ids=$(echo $wl_ids)
+  wharfline_nameless
+  wl_gone=
+  for wl_s in @PICKED@; do case " $wl_keep " in *" $wl_s "*) ;; *) wl_gone="$wl_gone $wl_s" ;; esac; done
+  echo "고른 서비스만 내려요: @PICKED@. 볼륨의 데이터는 지우지 않아요."
+  if [ -n "$wl_gone" ]; then
+    "$@" rm -s -f $wl_gone || echo "내리는 중에 문제가 있었어요. 이어서 올려 볼게요."
+  fi
+  if [ -n "$wl_keep" ]; then
+    echo "이름 없는 볼륨에 데이터를 둔 서비스가 있어요: $wl_keep"
+    echo "컨테이너를 지우면 그 데이터를 잃을 수 있어서, 멈췄다가 볼륨을 이어받아 새로 만들어요."
+    "$@" stop $wl_keep || true
+    "$@" up -d --no-deps --force-recreate $wl_keep || true
+  fi
+}
+"""
+
+
+def with_down(script: list[dict[str, str]], picked: list[str] | None = None) -> list[dict[str, str]]:
+    """The steps with everything, or only the `picked` services, taken down right before the first `up`. `show` is what the log says is run."""
     u = ups(script)[0]
+    if picked is not None:
+        if not picked or not all(SERVICE.fullmatch(n) for n in picked):
+            raise ValueError("service names")
+        names = " ".join(picked)
+        st = script[u.step]
+        before, after = st["run"][:u.at], st["run"][u.at:]
+        return [*script[:u.step], {**st, "run": f"{before}{u.vars}wharfline_down {u.cmd} && {after}", "show": f"{before}{u.vars}{u.cmd} rm -s -f {names} && {after}",
+                                   "pre": SOME.replace("@SUDO@", u.sudo).replace("@PICKED@", names)}, *script[u.step + 1:]]
     st, orphans = script[u.step], " --remove-orphans" if u.orphans else ""
     before, after = st["run"][:u.at], st["run"][u.at:]
     return [*script[:u.step], {**st, "run": f"{before}{u.vars}wharfline_down {u.cmd} && {after}", "show": f"{before}{u.vars}{u.cmd} down{orphans} && {after}",
                                "pre": DOWN.replace("@SUDO@", u.sudo).replace("@ORPHANS@", orphans)}, *script[u.step + 1:]]
 
 
-def mode_of(job: dict[str, Any], asked: str | None = None) -> str | None:
-    """How a run of this job goes: what was picked for this one run, else what the job says. None: a job without compose."""
+def way_of(job: dict[str, Any], asked: str | None = None, picked: list[str] | None = None) -> tuple[str | None, list[str] | None]:
+    """(how a run of this job goes, the services it takes down first): what was picked for this one run, else what the job says.
+    (None, None): a job without compose."""
     if not uses(job.get("script")):
-        return None
-    return asked or job.get("upMode") or "replace"
+        return None, None
+    mode = asked or job.get("upMode") or "replace"
+    if mode != "some":
+        return mode, None
+    return mode, list((picked if asked and picked is not None else job.get("downServices")) or [])
+
+
+def applied(script: list[dict[str, str]], mode: str | None, picked: list[str] | None) -> list[dict[str, str]]:
+    return with_down(script, picked if mode == "some" else None) if mode in ("some", "down") else script
+
+
+def text(mode: str | None, picked: list[str] | None = None) -> str:
+    """"고른 서비스만 내렸다가 올리기 (be, cron)" """
+    return LABELS.get(mode or "", "") + (f" ({', '.join(picked)})" if mode == "some" and picked else "")
+
+
+def problem(script: list[dict[str, str]] | None, mode: str | None, picked: list[str] | None, known: list[str] | None) -> str:
+    """Why this way can't be used; "" when it can. `known`: the services of the job's compose file, None when it isn't at hand
+    (then the server's own file decides, before anything is taken down)."""
+    if mode not in ("some", "down"):
+        return ""
+    if not can_down(script):
+        return CANNOT
+    if mode == "down":
+        return ""
+    if not picked:
+        return NONE_PICKED
+    odd = [n for n in picked if not SERVICE.fullmatch(n) or (known is not None and n not in known)]
+    return f"compose 파일에 없는 서비스예요: {', '.join(n[:60] for n in odd[:5])}. 내릴 서비스를 다시 골라 주세요." if odd else ""

@@ -168,6 +168,38 @@ def compose_preview(content: str, default_project: str) -> dict:
             "rollout": [x["name"] for x in services if x["rollout"]]}
 
 
+def compose_services(files: list[dict] | None) -> list[dict] | None:
+    """[{name, needs: the services it depends on, optional: only started with a profile}] of a job's compose files, in file order.
+    None when they can't be told from here: no compose file among them, one that can't be read, or one that takes in others."""
+    import yaml
+
+    out: dict[str, dict] = {}
+    for f in files or []:
+        if not f["path"].lower().endswith((".yml", ".yaml")):
+            continue
+        try:
+            doc = yaml.safe_load(f["content"])
+        except yaml.YAMLError:
+            return None
+        if not isinstance(doc, dict) or not isinstance(doc.get("services"), dict):
+            if isinstance(doc, dict) and "include" in doc:
+                return None
+            continue
+        if "include" in doc:
+            return None
+        for name, svc in doc["services"].items():
+            svc = svc if isinstance(svc, dict) else {}
+            got = out.setdefault(str(name), {"name": str(name), "needs": [], "optional": False})
+            deps = svc.get("depends_on") or []
+            needs = [str(d) for d in deps] if isinstance(deps, (list, dict)) else []
+            needs += [str(x).partition(":")[0] for x in svc.get("links") or [] if isinstance(svc.get("links"), list)]
+            if str(svc.get("network_mode") or "").startswith("service:"):
+                needs.append(str(svc["network_mode"])[8:])
+            got["needs"] += [n for n in dict.fromkeys(needs) if n not in got["needs"]]
+            got["optional"] = got["optional"] or bool(svc.get("profiles"))
+    return list(out.values()) or None
+
+
 # Settings that hand a container (or pod) control of the server. Shown as warnings: they can be on purpose.
 RISKY: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"privileged:\s*true"), "privileged: true (컨테이너가 서버 전체 권한을 가져요)"),

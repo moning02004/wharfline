@@ -7,7 +7,7 @@ import type { Build, Job, KubeTarget, RepoCheck, RunDetail, RunEvent, RunService
 import { PreflightPanel, usePreflight } from "../components/Preflight";
 import { stepLabel, toTag } from "../lib/steps";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
-import { ServicesPanel, UP_MODES, UpModeField } from "../components/ComposeServices";
+import { ServicesPanel, UP_KEEPS, UP_MODES, UpModeField, upModeText, useDownChoices } from "../components/ComposeServices";
 import { FailureCard } from "../components/FailureCard";
 import { Icon } from "../components/Icon";
 import { Term } from "../components/Term";
@@ -62,6 +62,8 @@ export interface RunOptions {
   rollback?: boolean;
   extraTags?: Record<string, string>;
   promote?: { label: string; from: string; to: string };
+  /** Open with these services picked to go down first. */
+  down?: string[];
 }
 
 export function useRun() {
@@ -201,7 +203,11 @@ function ConfirmRun({
   const [customExtra, setCustomExtra] = useState<Record<string, boolean>>({});
   const extraOk = Object.values(extraTags).every((t) => t === "latest" || TAG_RE.test(t));
   const [busy, setBusy] = useState(false);
-  const [upMode, setUpMode] = useState<UpMode>(job.upMode ?? "replace"); // for this run only
+  const [upMode, setUpMode] = useState<UpMode>(opt.down ? "some" : (job.upMode ?? "replace")); // for this run only
+  const choices = useDownChoices(job.canDown ? job.id : null, null, !!job.canDown);
+  const [picks, setPicks] = useState<string[] | null>(null); // null: nobody touched the list yet
+  const picked = picks ?? opt.down ?? [...new Set([...(job.downServices ?? []), ...choices.bad])];
+  const upOk = !job.canDown || upMode !== "some" || (picked.length > 0 && !!choices.list && (!choices.list.length || picked.every((n) => choices.list!.some((x) => x.name === n))));
 
   // Latest CI build of every tracked image ("" = the main image), polled while any runs,
   // so a deploy can wait for the fresh tags.
@@ -262,7 +268,7 @@ function ConfirmRun({
     try {
       const r = await api.post<{ no: number; status: string; after?: number }>(`/jobs/${job.id}/runs`, {
         tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && useTag === opt.tag, repoDigest: repoCheck?.digest ?? "",
-        ...(job.canDown ? { upMode } : {}),
+        ...(job.canDown ? { upMode, ...(upMode === "some" ? { downServices: picked } : {}) } : {}),
       });
       if (r.status === "approval") onRequested();
       else {
@@ -548,7 +554,7 @@ function ConfirmRun({
               <Term k="upMode">이번 배포 방식</Term>
               {needsApproval && <span className="font-medium"> · 승인하는 사람에게도 보여요</span>}
             </h4>
-            <UpModeField value={upMode} onChange={setUpMode} usual={job.upMode ?? "replace"} />
+            <UpModeField value={upMode} onChange={setUpMode} picked={picked} onPick={setPicks} choices={choices} usual={job.upMode ?? "replace"} />
           </section>
         )}
         <PreflightPanel kube={!!job.kube} data={look.data} error={look.error} rollback={opt.rollback} onRetry={look.reload} />
@@ -644,7 +650,7 @@ function ConfirmRun({
         <Button
           variant="primary"
           icon={needsApproval ? "lock" : "play"}
-          disabled={(!job.kube && !ready.length) || blocked || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk}
+          disabled={(!job.kube && !ready.length) || blocked || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk || !upOk}
           onClick={() => go()}
           autoFocus
         >
@@ -1056,7 +1062,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                 </span>
               ))}{" "}
               {run.method && <>· {run.method} </>}
-              {run.upMode && <>· {run.upMode === "down" ? <strong className="font-semibold text-warn">{UP_MODES.down.label}</strong> : UP_MODES.replace.label} </>}· {run.inventory} / {run.target}
+              {run.upMode && <>· {run.upMode === "replace" ? UP_MODES.replace.label : <strong className="font-semibold text-warn">{upModeText(run.upMode, run.downServices)}</strong>} </>}· {run.inventory} / {run.target}
               {run.filesVer ? (
                 <>
                   {" · "}
@@ -1140,7 +1146,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
           {waiting && (
             <div className="text-[#fcd34d]">
               ⏸ 승인 대기 · {run?.requestedByName ?? run?.by ?? "자동 배포"}님이 요청했어요. Owner나 Admin이 승인하면 실행돼요.
-              {run?.upMode && <span className="block">배포 방식: {UP_MODES[run.upMode].label}. {UP_MODES[run.upMode].desc}</span>}
+              {run?.upMode && <span className="block">배포 방식: {upModeText(run.upMode, run.downServices)}. {UP_MODES[run.upMode].stops}. {UP_KEEPS}</span>}
             </div>
           )}
           {queued && (

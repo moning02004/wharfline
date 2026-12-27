@@ -304,6 +304,8 @@ export interface Job {
   usesCompose?: boolean;
   canDown?: boolean;
   upMode?: UpMode;
+  /** The services "some" takes down first. */
+  downServices?: string[];
   /** 올린 뒤 지켜보기 in seconds; 0: off, null: the default. */
   watch?: number | null;
   last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null };
@@ -333,8 +335,8 @@ export interface Job {
   composePath: string | null;
 }
 
-/** 배포 방식 of a docker compose job: replace what changed, or take everything down first. */
-export type UpMode = "replace" | "down";
+/** 배포 방식 of a docker compose job: replace what changed, or take the picked services or everything down first. */
+export type UpMode = "replace" | "some" | "down";
 
 /** One container of a compose job (app/composestate.py). */
 export interface ComposeService {
@@ -543,6 +545,7 @@ export interface Run {
   decidedAt: string | null;
   /** 배포 방식 of a docker compose job in this run; null: no compose, or not recorded. */
   upMode?: UpMode | null;
+  downServices?: string[] | null;
   /** What started it (null for runs from before this was kept). */
   origin?: "manual" | "auto" | "retry" | "rollback" | null;
   /** Why it failed (app/ops/failure.py) */

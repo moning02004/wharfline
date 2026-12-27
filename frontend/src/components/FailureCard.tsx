@@ -15,6 +15,10 @@ interface CardAction {
   jobId?: string;
   tag?: string;
   run?: number;
+  /** Take these services down first (배포 방식 "some"). */
+  down?: string[];
+  /** The versions of the failed run: {variable: tag}. */
+  extraTags?: Record<string, string>;
 }
 export interface AiAnswer {
   what: string;
@@ -114,7 +118,7 @@ function Explanation({ c, onClose, wide }: { c: Explained; onClose: () => void; 
         const job = (await api.get<Job[]>("/jobs")).find((j) => j.id === a.jobId); // there is no GET for one job
         if (!job) throw new Error("이 작업을 찾을 수 없어요.");
         onClose();
-        confirm(job, { tag: a.tag === "-" ? undefined : a.tag, rollback: a.kind === "rollback" });
+        confirm(job, { tag: a.tag === "-" ? undefined : a.tag, rollback: a.kind === "rollback", down: a.down, extraTags: a.extraTags });
       } else {
         onClose();
         if (a.kind === "run") openLog(a.run!);

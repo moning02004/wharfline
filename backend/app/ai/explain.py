@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
-from .. import composestate, repofiles, runner, verify
+from .. import bundles, composestate, composeup, repofiles, runner, verify
 from .. import store as s
 from ..ops import act
 from ..ops.failure import STEPS
@@ -330,6 +330,13 @@ def _actions(db: Session, rec: m.Run, job: m.Job, who: m.Member | None, kind: st
                      "hint": "마지막으로 성공한 버전이에요. 데이터베이스 변경은 되돌리지 못해요." + ask})
     if cause and cause.to:
         go(cause.to, cause.fix)
+    known = [x["name"] for x in bundles.compose_services(job.files) or []]
+    bad = [n for n in dict.fromkeys(x["service"] for x in composestate.bad_rows(rec.services)) if n in known or not known]
+    if bad and composeup.can_down(job.script) and s.can(who, "run"):
+        todo.append({"kind": "retry", "label": "문제 서비스만 내렸다가 다시 배포", "jobId": job.id, "tag": rec.tag, "down": bad,
+                     "extraTags": {k: v for k, v in (rec.extra_tags or {}).items() if any(x.get("var") == k for x in job.extra_images or [])},
+                     "hint": f"{', '.join(bad[:5])}만 지우고 새로 만들어요. 나머지는 그대로 둬요." + (" 원인을 먼저 고쳐 주세요." if cause and not cause.retry else "") + ask})
+        return todo  # the same dialog, where another version or way can be picked: no second button for it
     fixed = cause is not None and not cause.retry
     again("어디까지 바뀌었는지 확인한 뒤에 눌러 주세요." if kind == "unknown" else "원인을 고친 뒤에 눌러 주세요." if fixed or kind == "config"
           else "잠깐의 연결 문제였다면 이걸로 해결돼요." if cause else "일시적인 문제였다면 이걸로 해결돼요.")

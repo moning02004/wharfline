@@ -225,7 +225,7 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
         for r in approvals.values():
             asker = names.get(r.requested_by or "", r.requested_by) or r.by
             out.append({"kind": "approval", "tone": "warn", "title": f"{r.job} 승인 대기",
-                        "sub": " · ".join(x for x in (f"#{r.no}", f"{asker}님 요청", r.tag if r.tag != "-" else "", composeup.LABELS["down"] if r.up_mode == "down" else "") if x), "run": r.no})
+                        "sub": " · ".join(x for x in (f"#{r.no}", f"{asker}님 요청", r.tag if r.tag != "-" else "", composeup.text(r.up_mode, r.down_services) if r.up_mode in ("some", "down") else "") if x), "run": r.no})
 
     if sees("inventory"):
         off: dict[str, list[m.Host]] = {}
@@ -385,7 +385,8 @@ class JobIn(BaseModel):
     sites: list[SiteIn] | None = None  # 도메인 (app/jobsites.py). None: none on create, keep the saved ones on edit
     verify: verifier.VerifyIn | None = None  # 배포 후 확인 (app/verify.py). None: off on create, keep it on edit
     # Jobs that run docker compose (app/composeup.py, app/composestate.py). None: the default on create, keep it on edit.
-    upMode: Literal["replace", "down"] | None = None  # 배포 방식: replace what changed, or take everything down first
+    upMode: Literal["replace", "some", "down"] | None = None  # 배포 방식: replace what changed, or take some or everything down first
+    downServices: list[str] | None = None  # the ones "some" takes down
     watch: int | None = None  # 올린 뒤 지켜보기 in seconds; 0: off
 
 
@@ -417,11 +418,19 @@ def check_run_user(text: str) -> str | None:
     if user == "root" or not RUN_USER_RE.match(user):
         raise HTTPException(400, "실행 계정은 deploy, ubuntu처럼 영문 소문자로 적어 주세요 (root는 안 돼요).")
     return user
-def check_up_mode(mode: str | None, script: list[dict[str, str]] | None, kept: str | None = None) -> str | None:
-    """jobs.up_mode: "down", or None for the usual way. What was saved goes when the steps can't do it any more."""
-    if mode == "down" and not composeup.can_down(script):
-        raise HTTPException(400, composeup.CANNOT)
-    return "down" if (mode or kept) == "down" and composeup.can_down(script) else None
+def check_up(body: JobIn, script: list[dict[str, str]] | None, files: list[dict] | None, kept: m.Job | None = None) -> tuple[str | None, list[str] | None]:
+    """(jobs.up_mode, jobs.down_services): None for the usual way. What was saved goes when the steps can't do it any more."""
+    if body.upMode is None:
+        mode, picked = (kept.up_mode, kept.down_services) if kept else (None, None)
+        if not composeup.can_down(script):
+            return None, None
+    else:
+        mode, picked = body.upMode, list(dict.fromkeys(body.downServices if body.downServices is not None else (kept.down_services if kept else None) or []))
+    if mode not in ("some", "down"):
+        return None, None
+    if bad := composeup.problem(script, mode, picked, executor.service_names(files or [])):
+        raise HTTPException(400, f"배포 방식: {bad}")
+    return mode, picked if mode == "some" else None
 
 
 def check_watch(seconds: int | None, kept: int | None = None) -> int | None:
@@ -966,6 +975,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
     else:
         extras = check_extra_images(db, body.extraImages, None)
     play_vars, secret_vars, _ = resolve_play_vars(db, me, body, None, extras)
+    up = check_up(body, script, files)
     job = m.Job(
         id=s.new_id("j"), name=name, image=ref, default_tag=tag, repo=repo.name if repo else None, book=path, script=script, service_path=service_path,
         files=files,
@@ -974,7 +984,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None, auto_delay=check_auto_delay(body.autoDelay),
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
         detect_changes=bool(body.detectChanges) and repo is not None and script is not None, verify=verifier.check(body.verify),
-        up_mode=check_up_mode(body.upMode, script), watch=check_watch(body.watch),
+        up_mode=up[0], down_services=up[1], watch=check_watch(body.watch),
     )
     refs = buildrepos.refs_of(ref, extras)
     job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
@@ -1064,7 +1074,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
         "sites": jobsites.active(job.sites) if body.sites is None else check_sites(db, body.sites, job.id),
         "verify": job.verify if body.verify is None else verifier.check(body.verify),
-        "up": check_up_mode(body.upMode, script, job.up_mode), "watch": check_watch(body.watch, job.watch),
+        "up": check_up(body, script, files, job), "watch": check_watch(body.watch, job.watch),
     }
     new["links"] = with_site_links(new["links"], new["sites"], jobsites.active(job.sites))
     old = {
@@ -1077,7 +1087,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
         "sites": jobsites.active(job.sites),
-        "detect": job.detect_changes, "verify": job.verify, "up": job.up_mode, "watch": job.watch,
+        "detect": job.detect_changes, "verify": job.verify, "up": (job.up_mode, job.down_services), "watch": job.watch,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
     new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
@@ -1098,7 +1108,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.play_vars = play_vars
     job.run_user = new["runUser"]
     job.build_repos = new["build"]
-    job.detect_changes, job.verify, job.up_mode, job.watch = new["detect"], new["verify"], new["up"], new["watch"]
+    job.detect_changes, job.verify, job.watch = new["detect"], new["verify"], new["watch"]
+    job.up_mode, job.down_services = new["up"]
     job.links = new["links"]
     job.sites = jobsites.merge(job.sites, new["sites"])
     share_links(db, job, old["build"])
@@ -1216,7 +1227,8 @@ class RunIn(BaseModel):
     groups: list[str] = []
     rollback: bool = False
     extraTags: dict[str, str] = {}  # {VAR: tag} for extra images; missing ones keep their current tag
-    upMode: Literal["replace", "down"] | None = None  # 배포 방식 for this one run; None: the job's
+    upMode: Literal["replace", "some", "down"] | None = None  # 배포 방식 for this one run; None: the job's
+    downServices: list[str] | None = None  # the services "some" takes down
     repoDigest: str = ""  # the repo files the dialog showed and someone confirmed (repofiles.Sync.digest)
 
 
@@ -1258,8 +1270,10 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
             raise HTTPException(400, f"{var} 태그는 영문, 숫자, . _ - 만 쓸 수 있어요.")
         s.ensure_image(db, extras[var]["ref"], t, pushed="직접 입력")
     db.flush()
-    if body.upMode == "down" and not composeup.can_down(job.script):
+    mode, down = composeup.way_of(j, body.upMode, body.downServices)
+    if body.upMode in ("some", "down") and mode is None:
         raise HTTPException(400, composeup.CANNOT)
+    down = None if down is None else list(dict.fromkeys(down))
     await preflight.gate(db, job, body.groups, tag, body.extraTags)  # what the dialog calls 막힘 stops here too
     trigger = "되돌리기" if body.rollback else "수동 실행"
     me = s.current_member(db)
@@ -1273,9 +1287,11 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
             raise HTTPException(409, "저장소 파일이 바뀌었어요. 배포 창에서 바뀐 내용을 확인해 주세요.")
         repofiles.apply(db, job, sync)
         j = job.to_dict()
+    if bad := composeup.problem(job.script, mode, down, executor.service_names(job.files or [])):
+        raise HTTPException(400, bad)
     if job.protected and not s.can(me, "run_protected"):
-        return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags, up_mode=body.upMode)
-    return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags, up_mode=body.upMode)
+        return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags, up_mode=mode, down_services=down)
+    return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags, up_mode=mode, down_services=down)
 
 
 class UploadIn(BaseModel):
@@ -1546,6 +1562,24 @@ async def job_services(job_id: str, db: Session = Depends(get_db), who: m.Member
     away = [t for t in targets if not HUB.online(t.id)]
     servers = await asyncio.gather(*(composestate.look(t, head) for t in targets if t not in away))
     return composestate.without_logs({"at": time.time(), "servers": [*servers, *({"host": t.name, "note": "에이전트가 연결돼 있지 않아서 볼 수 없어요.", "services": [], "missing": []} for t in away)]})
+
+
+@router.get("/jobs/{job_id}/compose-services")
+def job_compose_services(job_id: str, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """The services in the job's saved compose file, to pick from: [{name, needs, optional}], or null when it isn't kept here."""
+    return bundles.compose_services(seen_job(db, job_id, who).files)
+
+
+class ComposeFilesIn(BaseModel):
+    files: list[FileIn] = []
+
+
+@router.post("/compose/services")
+def files_services(body: ComposeFilesIn):
+    """The same for files being typed in the job form (nothing is saved)."""
+    if sum(len(f.content or "") for f in body.files) > 4 * bundles.MAX_FILE_BYTES:
+        raise HTTPException(400, "파일이 너무 커요.")
+    return bundles.compose_services([{"path": f.path, "content": f.content or ""} for f in body.files])
 
 
 @router.get("/jobs/{job_id}/services/log", dependencies=[Depends(require("run"))])

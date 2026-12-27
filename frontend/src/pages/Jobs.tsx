@@ -21,7 +21,7 @@ import { claudeSetupPrompt } from "../lib/claudeSetup";
 import { HostTable, TargetCell, countDeployable } from "../components/Targets";
 import { NextStep } from "../components/NextStep";
 import { Term } from "../components/Term";
-import { ServicesCard, UP_MODES } from "../components/ComposeServices";
+import { ServicesCard, upModeText } from "../components/ComposeServices";
 import { DEFAULT_WATCH, verifyText } from "../components/VerifyField";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
 
@@ -678,7 +678,7 @@ export function JobDetail() {
                 j.kube
                   ? [<Term k="workload" />, <span>{j.kube.kind} {j.kube.name} <span className="text-faint">· 컨테이너 {j.kube.container} · 제한 시간 {Math.round(j.kube.timeout / 6) / 10}분</span></span>, "!whitespace-normal"]
                   : [<Term k="agent">서버</Term>, <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
-                ...(j.usesCompose ? ([[<Term k="upMode" />, UP_MODES[j.upMode ?? "replace"].label]] as [React.ReactNode, React.ReactNode][]) : []),
+                ...(j.usesCompose ? ([[<Term k="upMode" />, upModeText(j.upMode ?? "replace", j.downServices), "!whitespace-normal"]] as [React.ReactNode, React.ReactNode, string][]) : []),
                 ...(j.servicePath ? ([["배포 폴더", <span className="font-mono text-[12.5px]">{j.servicePath}</span>]] as [string, React.ReactNode][]) : []),
                 ...(j.filesVer
                   ? ([

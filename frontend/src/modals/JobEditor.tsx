@@ -10,7 +10,7 @@ import { useEditEnv } from "./EnvPatchModal";
 import { GroupSelect } from "../components/GroupSelect";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead, YesNoModal } from "../components/Modal";
-import { UpModeField, usesCompose } from "../components/ComposeServices";
+import { UpModeField, useDownChoices, usesCompose } from "../components/ComposeServices";
 import { DEFAULT_WATCH, VerifyField, WatchField, verifyBody, verifyDraft, verifyError, watchError } from "../components/VerifyField";
 import { GuideContext, JOB_STEPS, TipSpot, type JobStepId, type TipId } from "./JobGuide";
 import { copyText, NewHostModal, NewInventoryModal, NewKeyModal, NewRegistryModal } from "./ResourceModals";
@@ -482,6 +482,9 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const composed = source === "compose" || (source === "script" && usesCompose(steps));
   // docker compose jobs: how it goes up, and how long the containers are watched ("" the default, "0" off)
   const [upMode, setUpMode] = useState<UpMode>(job?.upMode ?? "replace");
+  const [downServices, setDownServices] = useState<string[]>(job?.downServices ?? []);
+  const typedFiles = files.some((f) => f.content) ? files : null;
+  const downChoices = useDownChoices(editing && job ? job.id : null, typedFiles, composed && upMode === "some");
   const [watch, setWatch] = useState(job?.watch != null ? String(job.watch) : "");
   const [sites, setSites] = useState<SiteDraft[]>(() => (job?.sites ?? []).map((x) => ({ ...x, id: ++stepSeq })));
   const [prot, setProt] = useState(job ? job.protected : true);
@@ -753,7 +756,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
         return "";
       }
       case "access": {
-        const badVerify = verifyError(verify) || (composed ? watchError(watch) : "");
+        const badVerify = verifyError(verify) || (composed ? watchError(watch) || (upMode === "some" && !downServices.length ? "배포 방식에서 내릴 서비스를 하나 이상 골라 주세요." : "") : "");
         if (badVerify) return badVerify;
         if (fixedSafety) return ""; // the server keeps the saved rows
         if (delay.trim() && !/^\d{1,3}$/.test(delay.trim())) return "빌드 완료 대기 시간은 0에서 600 사이의 초로 적어 주세요.";
@@ -887,7 +890,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     ...(fixedSafety ? {} : { sites: sites.filter((x) => x.domain.trim() || x.target.trim()).map((x) => ({ domain: x.domain.trim(), target: x.target.trim() })) }),
     verify: verifyBody(verify),
-    ...(composed ? { upMode, watch: watch ? +watch : DEFAULT_WATCH } : {}),
+    ...(composed ? { upMode, ...(upMode === "some" ? { downServices } : {}), watch: watch ? +watch : DEFAULT_WATCH } : {}),
     protected: prot,
     lock,
     rollback: rb,
@@ -1990,8 +1993,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
               <BuildRepoRows items={buildRepos} choices={imageChoices} onChange={setBuildRepos} disabled={fixedSafety} />
             </Field>
             {composed && (
-              <Field label="배포 방식" hint="배포할 때마다 기본으로 쓰는 방식이에요. 배포하기 창에서 이번 한 번만 다르게 고를 수도 있어요.">
-                <UpModeField value={upMode} onChange={setUpMode} />
+              <Field label="배포 방식" hint="배포할 때마다 기본으로 쓰는 방식이에요. 배포하기 창에서 이번 한 번만 다르게 고를 수도 있어요. 자동 배포도 이 방식을 써요.">
+                <UpModeField value={upMode} onChange={setUpMode} picked={downServices} onPick={setDownServices} choices={downChoices} />
               </Field>
             )}
             <Field label="안전장치">

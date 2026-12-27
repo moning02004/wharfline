@@ -1,3 +1,4 @@
+import { upModeText } from "../components/ComposeServices";
 import type { OpsMode, Run } from "./types";
 import { useApi } from "./app";
 import { useRun } from "../modals/RunModals";
@@ -24,7 +25,7 @@ export function useRollbackRule() {
 export function RunTrigger({ run }: { run: Run }) {
   const { openLog } = useRun();
   const m = run.origin === "retry" || run.origin === "rollback" ? /^(.*)#(\d+)(.*)$/.exec(run.trigger) : null;
-  const down = run.upMode === "down" && <span className="block text-[11.5px] text-warn">전부 내렸다가 다시 올리기</span>;
+  const down = (run.upMode === "down" || run.upMode === "some") && <span className="block text-[11.5px] text-warn">{upModeText(run.upMode, run.downServices)}</span>;
   if (!m)
     return (
       <>

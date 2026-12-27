@@ -119,14 +119,14 @@ def build_ssh_script(db: Session, job: dict, groups: list[str], no: int, tag: st
     names = ", ".join(h["name"] for h in hosts)
     variables = script_env(job, tag, bool(env))
     script = job["script"] or []
-    mode = composeup.mode_of(job, job.get("runMode"))
-    if mode == "down" and composeup.can_down(script):
-        script = composeup.with_down(script)
+    mode, down = composeup.way_of(job, job.get("runMode"), job.get("runDown"))
+    if not composeup.problem(script, mode, down, None):
+        script = composeup.applied(script, mode, down)
 
     head_lines: list[Line] = [
         ("h", f"▶ 실행 #{no} · {job['name']}"),
         ("y", f"트리거: {trigger} · {s.actor_name(db)}") if trigger != "수동 실행" else ("", f"트리거: 수동 실행 · {s.actor_name(db)}"),
-        ("", f"방식: {method_label(job)}" + (f" · {composeup.LABELS[mode]}" if mode else "")),
+        ("", f"방식: {method_label(job)}" + (f" · {composeup.text(mode, down)}" if mode else "")),
     ]
     if has_image:
         ti = s.tag_info(img, tag)
@@ -430,22 +430,23 @@ def mark_job(db: Session, job_id: str, status: str) -> None:
 def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str,
                status: str = "run", requested_by: str | None = None, extra_tags: dict[str, str] | None = None,
                build_id: int | None = None, builds: list[dict[str, Any]] | None = None, origin: str = "manual",
-               ops_action: int | None = None, up_mode: str | None = None) -> m.Run:
+               ops_action: int | None = None, up_mode: str | None = None, down_services: list[str] | None = None) -> m.Run:
     """Add the run row (not committed). Tags are pinned now, so an approval later deploys what was asked for.
     `origin`: what started it (manual | auto | retry | rollback); `trigger` is the words shown for it. `ops_action`: the
     decision behind it (ops_actions.id), which gets the run's number in the same commit. `up_mode`: 배포 방식 picked for this one
-    run (composeup.py), else the job's; kept with the run, so it holds through a queue and an approval."""
+    run (composeup.py), with the services "some" takes down, else the job's; kept with the run, so it holds through a queue and an approval."""
     no = db.scalar(select(m.run_no_seq.next_value()))
     tag = s.resolve_tag(s.image_of(db, job), requested_tag) if job.get("image") else "-"
     extras = pin_extra_tags(db, job, extra_tags)
-    job = {**job, "extraTags": extras}
+    mode, down = composeup.way_of(job, up_mode, down_services)
+    job = {**job, "extraTags": extras, "runMode": mode, "runDown": down}
     to = deployers.of(job)
     step_names = (to.steps(db, job) if not to.simulated()
                   else [st["name"] for st in build_script(db, job, groups, no, tag, trigger)])
     rec = m.Run(no=no, job=job["name"], job_id=job["id"], target=to.label(db, job, groups), tag=tag,
                 status=status, by=s.actor_name(db), trigger=trigger, time="방금", started_at=time.time(), duration="-", steps=step_names,
                 requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"), build_id=build_id,
-                origin=origin, ops_action_id=ops_action, up_mode=composeup.mode_of(job, up_mode))
+                origin=origin, ops_action_id=ops_action, up_mode=mode, down_services=down)
     db.add(rec)
     if status != "queued":  # a queued run waits behind one the job list already shows as running
         mark_job(db, job["id"], status)
@@ -458,7 +459,7 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
 
 def launch(db: Session, rec: m.Run, job: dict, groups: list[str], requested_tag: str | None = None, note: str | None = None) -> dict:
     """Start playing a run row back in a background task; commits. `note` adds a line under the trigger (e.g. who approved)."""
-    job = {**job, "extraTags": rec.extra_tags or {}, "runMode": rec.up_mode}
+    job = {**job, "extraTags": rec.extra_tags or {}, "runMode": rec.up_mode, "runDown": rec.down_services}
     plan, to = None, deployers.of(job)
     if to.simulated():
         steps = _script(db, job, groups, rec.no, rec.tag, rec.trigger, requested_tag)
@@ -494,7 +495,7 @@ def real_head(db: Session, job: dict, groups: list[str], rec: m.Run, requested_t
         lines.append(("y" if rec.trigger != "수동 실행" else "", f"트리거: {rec.trigger} · {who}"))
     if note:
         lines.append(("y", note))
-    lines.append(("", f"방식: {method_label(job)}" + (f" · {composeup.LABELS[rec.up_mode]}" if rec.up_mode else "")))
+    lines.append(("", f"방식: {method_label(job)}" + (f" · {composeup.text(rec.up_mode, rec.down_services)}" if rec.up_mode else "")))
     if job.get("image"):
         lines.append(("", f"이미지: {job['image']}:{rec.tag}"))
         if requested_tag == "latest":
@@ -642,11 +643,13 @@ async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, ext
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,
               extra_tags: dict[str, str] | None = None, build_id: int | None = None, builds: list[dict[str, Any]] | None = None,
-              origin: str = "manual", ops_action: int | None = None, up_mode: str | None = None) -> dict:
+              origin: str = "manual", ops_action: int | None = None, up_mode: str | None = None,
+              down_services: list[str] | None = None) -> dict:
     """Start a run now, or queue it: behind the job's run playing now, or until one of the RUN_CAPACITY slots frees. Commits."""
     ahead = waits_for(db, job)
     rec = create_run(db, job, groups, requested_tag, trigger, status="queued" if ahead is not None else "run", requested_by=requested_by,
-                     extra_tags=extra_tags, build_id=build_id, builds=builds, origin=origin, ops_action=ops_action, up_mode=up_mode)
+                     extra_tags=extra_tags, build_id=build_id, builds=builds, origin=origin, ops_action=ops_action, up_mode=up_mode,
+                     down_services=down_services)
     if ahead is not None:
         return enqueue(db, rec, ahead, requested_tag)
     return launch(db, rec, job, groups, requested_tag)
@@ -780,11 +783,12 @@ def resume_queued() -> None:
 def request_approval(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None,
                      extra_tags: dict[str, str] | None = None, build_id: int | None = None,
                      builds: list[dict[str, Any]] | None = None, origin: str = "manual", ops_action: int | None = None,
-                     up_mode: str | None = None) -> dict:
+                     up_mode: str | None = None, down_services: list[str] | None = None) -> dict:
     """A protected job asked to run without the right to: a run waiting for an Owner/Admin. Commits."""
     rec = create_run(db, job, groups, requested_tag, trigger, status="approval", requested_by=requested_by, extra_tags=extra_tags,
-                     build_id=build_id, builds=builds, origin=origin, ops_action=ops_action, up_mode=up_mode)
-    s.log_act(db, "배포 승인 요청", f"{job['name']} #{rec.no} · {rec.tag}" + (f" · {composeup.LABELS['down']}" if rec.up_mode == "down" else ""), "warn")
+                     build_id=build_id, builds=builds, origin=origin, ops_action=ops_action, up_mode=up_mode,
+                     down_services=down_services)
+    s.log_act(db, "배포 승인 요청", f"{job['name']} #{rec.no} · {rec.tag}" + (f" · {composeup.text(rec.up_mode, rec.down_services)}" if rec.up_mode in ("some", "down") else ""), "warn")
     db.commit()
     notify.notify_run(db, rec.no, "approval")
     return {"no": rec.no, "tag": rec.tag, "steps": rec.steps or [], "status": "approval"}
