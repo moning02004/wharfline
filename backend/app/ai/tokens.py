@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from .. import authn
 from .. import models as m
+from .. import store as s
 
 PREFIX = "wfl_"
 SCOPES = ("read", "run")
@@ -34,6 +35,15 @@ def create(db: Session, who: m.Member, name: str, scope: str, days: int) -> tupl
 
 def live(db: Session, email: str) -> int:
     return len(db.scalars(select(m.ApiToken.id).where(m.ApiToken.member_email == email, m.ApiToken.revoked_at.is_(None), m.ApiToken.expires_at > time.time())).all())
+
+
+def revoke_all(db: Session, who: m.Member, why: str) -> int:
+    """Every token of this member stops working, and the activity log says so. The caller commits."""
+    n = db.execute(update(m.ApiToken).where(m.ApiToken.member_email == who.email, m.ApiToken.revoked_at.is_(None), m.ApiToken.expires_at > time.time())
+                   .values(revoked_at=time.time())).rowcount
+    if n:
+        s.log_act(db, "API 토큰 폐기", f"{who.name} · {n}개 · {why}", "warn")
+    return n
 
 
 def find(db: Session, text: str) -> m.ApiToken | None:
