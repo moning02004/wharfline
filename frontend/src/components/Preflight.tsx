@@ -35,7 +35,7 @@ const LOOK: Record<PreflightCheck["state"], { icon: IconName; word: string; cls:
 };
 
 /** The word in each check that may need explaining. */
-const CHECK_TERM: Record<string, TermId> = { image: "registry", servers: "agent", disk: "disk", failed: "rollback" };
+const CHECK_TERM: Record<string, TermId> = { image: "registry", servers: "agent", cluster: "cluster", workload: "workload", disk: "disk", failed: "rollback" };
 
 function Row({ label, k, children }: { label: string; k?: TermId; children: ReactNode }) {
   return (
@@ -46,7 +46,7 @@ function Row({ label, k, children }: { label: string; k?: TermId; children: Reac
   );
 }
 
-export function PreflightPanel({ data, error, rollback, onRetry }: { data?: Preflight; error?: string; rollback?: boolean; onRetry: () => void }) {
+export function PreflightPanel({ data, error, rollback, kube, onRetry }: { kube?: boolean; data?: Preflight; error?: string; rollback?: boolean; onRetry: () => void }) {
   if (error)
     return (
       <div className="rounded-xl border border-line px-3.5 py-3 flex items-center gap-3 text-[13px] text-muted">
@@ -86,7 +86,15 @@ export function PreflightPanel({ data, error, rollback, onRetry }: { data?: Pref
                   )}
                 </Row>
               ))}
-              <Row label="서버" k="inventory">
+              {c.kube && (
+                <Row label="어디에" k="cluster">
+                  {c.kube.cluster} 클러스터{" "}
+                  <span className="text-muted">
+                    · {c.kube.namespace} · {c.kube.kind} {c.kube.name}
+                  </span>
+                </Row>
+              )}
+              {!c.kube && <Row label="서버" k="inventory">
                 {c.servers.length ? (
                   <>
                     {c.inventory} 서버 {c.servers.length}대 <span className="text-muted">· {c.servers.slice(0, 4).join(", ")}{c.servers.length > 4 ? ` 외 ${c.servers.length - 4}대` : ""}</span>
@@ -94,11 +102,11 @@ export function PreflightPanel({ data, error, rollback, onRetry }: { data?: Pref
                 ) : (
                   "배포할 수 있는 서버가 없어요"
                 )}
-              </Row>
-              <Row label="환경 변수" k="env">
+              </Row>}
+              {!c.kube && <Row label="환경 변수" k="env">
                 <span className={c.env.state === "changed" ? "font-semibold" : undefined}>{c.env.text}</span>
                 {c.env.names.length > 0 && <span className="block font-mono text-[12px] text-muted break-all">{c.env.names.join(", ")}</span>}
-              </Row>
+              </Row>}
               {c.also.map((t) => (
                 <Row key={t} label="그 밖에">
                   {t}
@@ -135,7 +143,7 @@ export function PreflightPanel({ data, error, rollback, onRetry }: { data?: Pref
         </div>
         <ul className="m-0 p-0 list-none rounded-xl border border-line divide-y divide-line">
           {!data ? (
-            <li className="px-3.5 py-5 text-[13px] text-muted">이미지와 서버를 확인하는 중이에요…</li>
+            <li className="px-3.5 py-5 text-[13px] text-muted">이미지와 {kube ? "클러스터를" : "서버를"} 확인하는 중이에요…</li>
           ) : (
             data.checks.map((x) => {
               const s = LOOK[x.state];

@@ -25,6 +25,7 @@ from .. import autodeploy, buildrepos, deployers, preflight, runner
 from .. import models as m
 from .. import store as s
 from ..db import SessionLocal
+from ..k8s import look as clusters
 from . import actions, detect, events, failure, hold, jobconfig, rules
 from .events import Found
 
@@ -107,6 +108,7 @@ class Claimed:
     id: int
     digests: dict[str, str | None] = field(default_factory=dict)  # "<image>:<tag>" the job would go back to → what the registry has
     why: dict[str, str] = field(default_factory=dict)  # "<image>:<tag>" it would deploy → registryclient.look's why, "" when it is there
+    seen: clusters.Seen | None = None  # the cluster, when the job deploys to one
 
 
 def claim(now: float) -> Claimed | None:
@@ -132,6 +134,10 @@ def claim(now: float) -> Claimed | None:
                 ask += [(ref, to) for ref, to in goes_back_to(job).items() if valid(to)]
             for ref, tag in dict.fromkeys(ask):
                 got.digests[f"{ref}:{tag}"], got.why[f"{ref}:{tag}"] = runner.ask_registry(db, ref, tag)
+            if job.deploy_kind == "kubernetes":
+                conn, t = clusters.conn_of(db, job), dict(job.kube)
+                db.commit()  # nothing is held while the cluster answers
+                got.seen = clusters.ask(conn, t)
         return got
 
 
@@ -268,7 +274,7 @@ def _preflight(db: Session, a: m.OpsAction, e: m.OpsEvent, job: m.Job, got: Clai
     wanted = preflight.versions(db, job.to_dict(), tag, extra)
     for w in wanted:
         w.why = got.why.get(f"{w.ref}:{w.tag}", "unreachable")  # not asked: it changed since claim
-    found = preflight.judge(db, job, groups, wanted)
+    found = preflight.judge(db, job, groups, wanted, seen=got.seen)
     stop = preflight.stopped(found)
     c.add("배포 전 확인에서 막히지 않았어요", not stop, stop or " · ".join(x["reason"] for x in found if x["state"] == "warn"))
 
@@ -280,7 +286,7 @@ def _again(db: Session, rec: m.Run, job: m.Job, tag: str, extra: dict[str, str],
 
 def _retry(db: Session, setup: rules.Setup, a: m.OpsAction, e: m.OpsEvent, job: m.Job, got: Claimed, c: Checks, now: float) -> dict[str, Any]:
     rec, n = db.get(m.Run, e.run_no), a.snapshot["try"]
-    c.add("서버를 바꾸기 전에 실패했어요", (rec.failure or {}).get("kind") == "before_change", failure.text(rec.failure))
+    c.add(failure.label({**(rec.failure or {}), "kind": "before_change"}), (rec.failure or {}).get("kind") == "before_change", failure.text(rec.failure))
     _quiet(db, a, rec, job, c)
     _cooldown(db, a, job, c, now)
     _protected(job, c)
@@ -296,7 +302,7 @@ def _rollback(db: Session, setup: rules.Setup, a: m.OpsAction, e: m.OpsEvent, jo
     rec = db.get(m.Run, e.run_no)
     kind = (rec.failure or {}).get("kind")
     # 1 it failed while changing the servers, and wasn't ours
-    c.add("배포 단계에서 실패했어요", kind == "change", "" if kind == "change" else failure.LABELS.get(kind or "", "왜 실패했는지 알 수 없어요"))
+    c.add("배포 단계에서 실패했어요", kind == "change", "" if kind == "change" else failure.label(rec.failure) or "왜 실패했는지 알 수 없어요")
     c.add("자동으로 만든 배포가 아니에요", rec.origin not in OURS, "" if rec.origin not in OURS else "자동 재시도나 되돌리기가 실패한 거라 더 하지 않아요")
     # 2 the job wants it
     c.add("작업의 “실패 시 되돌리기”가 켜져 있어요", bool(job.rollback), "" if job.rollback else "작업에서 “실패 시 되돌리기”를 껐어요")

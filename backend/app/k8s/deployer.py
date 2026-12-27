@@ -63,6 +63,7 @@ class Clusters:
                                 target=t, place=place_text(t), timeout=float(t["timeout"]), done_label=f"{job['image'].split('/')[-1]}:{tag}")
         plan.extra_vars = {"image_ref": f"{job['image']}:{tag}"}
         plan.pins = [{"ref": job["image"], "tag": tag, "role": "main", "var": "", "tagVar": ""}]
+        plan.track.cluster = True
         c = self.cluster(db, t)
         try:
             for r in executor._registry_rows(db, job):  # to ask the registry which image the tag is; the cluster pulls with its own login

@@ -307,6 +307,8 @@ export interface Preflight {
     versions: { name: string; var: string; from: string | null; to: string }[];
     servers: string[];
     inventory: string;
+    /** A job that deploys to a cluster: where to. Its `servers` is empty. */
+    kube: { cluster: string; namespace: string; kind: string; name: string; container: string } | null;
     env: { state: "none" | "same" | "changed" | "unknown"; text: string; names: string[] };
     also: string[];
     approval: { needed: boolean; protected: boolean; text: string };

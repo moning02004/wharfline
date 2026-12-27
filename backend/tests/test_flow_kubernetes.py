@@ -7,6 +7,7 @@ import pytest
 from tests import ops_kit
 from tests.conftest import DEPLOYER, OWNER, VIEWER, builtin_job, log_text, wait_run
 from tests.kube_kit import TOKEN, FakeKube
+from tests.test_flow_operator import operator  # noqa: F401 - a fixture
 
 
 @pytest.fixture(scope="module")
@@ -58,6 +59,20 @@ def deploy(client, job: dict, tag: str, **kw) -> dict:
     r = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": tag, **kw})
     assert r.status_code == 200, r.text
     return wait_run(client, r.json()["no"])
+
+
+@pytest.fixture
+def unseen(monkeypatch):
+    """배포 전 확인 looked just before it went wrong: the deploy itself meets the trouble."""
+    from app.k8s import look
+
+    monkeypatch.setattr(look, "ask", lambda conn, t: look.Seen(ready=2, want=2))
+
+
+def ahead(client, job: dict, tag: str = "1.1") -> dict:
+    r = client.post(f"/api/jobs/{job['id']}/preflight", json={"tag": tag})
+    assert r.status_code == 200, r.text
+    return {**r.json(), "by": {c["key"]: c for c in r.json()["checks"]}}
 
 
 def image(kube, name: str, kind: str = "Deployment") -> str:
@@ -180,14 +195,12 @@ def test_a_broken_pod_that_blocks_a_statefulset_is_removed_when_going_back(clien
     assert run["status"] == "ok" and kube.gone == ["db-1"] and "치웠어요" in log_text(run), log_text(run)
 
 
-def test_a_cluster_that_is_away_changes_nothing(client, kube, cluster):
+def test_a_cluster_that_is_away_changes_nothing(client, kube, cluster, unseen):
     job = make(client, kube, cluster, "away")
     kube.down()
     run = deploy(client, job, "1.1")  # nobody noticed yet
     assert run["status"] == "bad" and run["failure"]["kind"] == "before_change" and "연결" in log_text(run)
     assert not client.post(f"/api/clusters/{cluster['id']}/test").json()["ok"]
-    r = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "1.1"})  # now it is known
-    assert r.status_code == 400 and "클러스터에 연결할 수 없어요" in r.json()["detail"]
     host = next(x for x in client.get("/api/jobs").json() if x["id"] == job["id"])["targetHosts"][0]
     assert host["status"] == "off" and "연결" in host["skip"]
     # what doesn't concern the target can still be edited
@@ -198,7 +211,7 @@ def test_a_cluster_that_is_away_changes_nothing(client, kube, cluster):
     assert image(kube, "away").endswith(":1.0")
 
 
-def test_a_right_taken_away_is_said_before_anything_changes(client, kube, cluster):
+def test_a_right_taken_away_is_said_before_anything_changes(client, kube, cluster, unseen):
     job = make(client, kube, cluster, "locked")
     kube.denied.add("/deployments/locked")
     run = deploy(client, job, "1.1")
@@ -257,3 +270,142 @@ def test_a_cluster_out_of_reach_is_a_problem_until_it_is_back(client, kube, clus
     ops_kit.tick(now + 60)
     assert ops_kit.rows("OpsEvent", kind="cluster.offline")[0].state == "resolved"
     assert client.get("/api/clusters").json()[0]["ok"]
+
+
+# ---------- 배포 전 확인 ----------
+
+def test_looking_ahead_asks_the_cluster_not_servers(client, kube, cluster):
+    job = make(client, kube, cluster, "seen")
+    kube.asked.clear()
+    got = ahead(client, job)
+    assert not got["blocked"] and not {"servers", "disk"} & set(got["by"])
+    assert got["by"]["cluster"]["state"] == got["by"]["workload"]["state"] == "pass" and "2개가 모두" in got["by"]["workload"]["reason"]
+    c = got["changes"]
+    assert c["kube"] == {"cluster": "fake", "namespace": "shop", "kind": "Deployment", "name": "seen", "container": "app"} and c["servers"] == []
+    assert (c["versions"][0]["from"], c["versions"][0]["to"]) == ("1.0", "1.1")
+    assert {m for m, _ in kube.asked} == {"GET"} and TOKEN not in str(got)  # it only looks
+
+
+def _down(kube): kube.down()  # noqa: E704
+def _old_login(kube): kube.token = "rotated"  # noqa: E704
+def _no_right(kube): kube.denied.add("/deployments/stopped")  # noqa: E704
+def _gone(kube): kube.works.pop(("shop", "Deployment", "stopped"))  # noqa: E704
+
+
+@pytest.mark.parametrize("trouble,key,says", [(_down, "cluster", "연결"), (_old_login, "cluster", "로그인을 거부"), (_no_right, "workload", "권한이 없어요"), (_gone, "workload", "stopped이(가) 없어요")])
+def test_what_stops_the_dialog_stops_the_deploy(client, kube, cluster, trouble, key, says):
+    job = next((j for j in client.get("/api/jobs").json() if j["name"] == "stopped"), None) or make(client, kube, cluster, "stopped")
+    kube.works.setdefault(("shop", "Deployment", "stopped"), {"image": "registry.test/stopped:1.0", "good": "registry.test/stopped:1.0", "replicas": 2, "gen": 1})
+    trouble(kube)
+    got = ahead(client, job)
+    assert got["blocked"] and got["by"][key]["state"] == "block" and says in got["by"][key]["reason"] and got["by"][key]["todo"], got["checks"]
+    r = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "1.1"})
+    assert r.status_code == 400 and says in r.json()["detail"]
+
+
+def test_a_missing_image_stops_and_a_weak_workload_warns(client, kube, cluster, monkeypatch):
+    from app import registryclient
+
+    job = make(client, kube, cluster, "weak")
+    monkeypatch.setattr(registryclient, "look", lambda *a: (None, "missing"))
+    assert ahead(client, job)["by"]["image"]["state"] == "block"  # nothing builds it there
+    monkeypatch.setattr(registryclient, "look", lambda *a: ("sha256:" + "0" * 64, ""))
+    kube.works[("shop", "Deployment", "weak")]["image"] = "registry.test/weak:crash1"
+    got = ahead(client, job)
+    assert not got["blocked"] and got["by"]["workload"]["state"] == "warn" and "1개만 준비" in got["by"]["workload"]["reason"]
+    kube.works[("shop", "Deployment", "weak")] |= {"image": "registry.test/weak:1.0", "replicas": 0}
+    assert "파드 수가 0" in ahead(client, job)["by"]["workload"]["reason"]
+
+
+def test_auto_ops_stops_where_the_dialog_would(client, kube, cluster):
+    job = make(client, kube, cluster, "auto2")
+    assert deploy(client, job, "1.1")["status"] == "ok"
+    ops_kit.wipe()
+    ops_kit.set_mode("rollback_on_failure", "on")
+    assert deploy(client, job, "bad1")["failure"]["cluster"] is True
+    kube.denied.add("/deployments/auto2")  # since the last regular check
+    ops_kit.go(client)
+    a = ops_kit.last_action("rollback")
+    assert a.state == "skipped" and "권한이 없어요" in a.reason and not a.run_no, (a.state, a.reason)
+
+
+# ---------- 서비스, 실패 문구, AI ----------
+
+def test_the_same_service_in_two_clusters_belongs_together(client, kube, cluster):
+    from app.db import SessionLocal
+    from app import models as m
+
+    ids = []
+    for name, ns in (("pay", "shop"), ("pay · production", "shop")):
+        kube.add(name.replace(" · ", "-"), "registry.test/pay:1.0")
+        b = body(cluster, name.replace(" · ", "-"))
+        r = client.post("/api/kube-jobs", json={**b, "name": name})
+        assert r.status_code == 200, r.text
+        ids.append(r.json()["id"])
+    got = next(x for x in client.get("/api/services").json() if x["name"] == "pay")
+    assert [e["env"] for e in got["envs"]] == ["staging", "production"]  # the first one from what its cluster is for
+    deploy(client, {"id": ids[0]}, "1.1")
+    p = next(x for x in client.get("/api/services").json() if x["name"] == "pay")["promotions"][0]
+    assert (p["ok"], p["tag"], p["to"]) == (True, "1.1", ids[1])
+    with SessionLocal() as db:  # the namespace says more than the cluster
+        from app import services
+
+        j = db.get(m.Job, ids[0])
+        j.kube = {**j.kube, "namespace": "shop-dev"}
+        assert services.env_of(j)[0] == "dev"
+        db.rollback()
+
+
+def test_a_failure_is_told_about_the_cluster(client, kube, cluster):
+    from app.ops import failure
+
+    job = make(client, kube, cluster, "told")
+    for tag, cause in (("bad1", "image_missing"), ("crash1", "crash"), ("big1", "resources")):
+        run = deploy(client, job, tag)
+        assert "서버" not in failure.text(run["failure"]) and "새 버전으로 바꾸는 중에" in failure.text(run["failure"])
+        card = client.get(f"/api/ai/runs/{run['no']}/explain").json()
+        assert card["cause"] == cause and "서버" not in card["what"] and "클러스터" in card["what"], card
+        assert card["actions"][0]["kind"] == "rollback" and "/inventory" not in str(card["actions"])
+
+
+def _ask(client, monkeypatch, *calls):
+    """What the assistant is told and the cards it makes, for tool calls it chooses to make."""
+    from app.ai import provider
+    from tests.test_flow_ai import Fake
+
+    fake = Fake(calls)
+    monkeypatch.setattr(provider, "current", lambda db: fake)
+    r = client.post("/api/ai/chat", json={"messages": [{"role": "user", "text": "배포해 줘"}]})
+    assert r.status_code == 200, r.text
+    return fake.said, r.json()["cards"]
+
+
+def test_the_assistant_deploys_to_a_cluster_by_the_same_rules(client, kube, cluster, monkeypatch):
+    job = make(client, kube, cluster, "helped")
+    said, [card] = _ask(client, monkeypatch, ("list_jobs", {}), ("list_servers", {}), ("deploy", {"job": "helped", "tag": "1.1"}))
+    assert '"cluster":"fake"' in said[0][0] and '"kubernetes_clusters":[{"name":"fake","connected":true' in said[1][0]
+    assert "클러스터 fake" in card["lines"][0] and "서버" not in card["lines"][0] and image(kube, "helped").endswith(":1.0")
+    run = wait_run(client, client.post("/api/ai/act", json=card).json()["run_no"])
+    assert run["status"] == "ok" and image(kube, "helped").endswith(":1.1")
+    _, [card] = _ask(client, monkeypatch, ("deploy", {"job": "helped", "tag": "1.2"}))
+    kube.denied.add("/deployments/helped")
+    said, cards = _ask(client, monkeypatch, ("deploy", {"job": "helped", "tag": "1.2"}))
+    assert cards == [] and said[0][1] and "권한이 없어요" in said[0][0]
+    r = client.post("/api/ai/act", json=card)
+    assert r.status_code == 400 and "권한이 없어요" in r.json()["detail"]  # a card made earlier meets it too
+
+
+def test_an_operator_does_here_what_a_deployer_does(client, login, kube, cluster, monkeypatch, operator):
+    got = {}
+    for who, name in ((DEPLOYER, "op-a"), (operator, "op-b")):
+        login(who)
+        assert client.get("/api/clusters").json()[0]["name"] == "fake"
+        assert client.post("/api/clusters", json={"name": "x", "env": "staging", "kubeconfig": kube.config()}).status_code == 403
+        job = make(client, kube, cluster, name, hook=True)
+        look = ahead(client, job)
+        run = client.post(f"/api/jobs/{job['id']}/runs", json={"tag": "1.1"}).json()
+        service = next(x for x in client.get("/api/services").json() if x["envs"][0]["jobId"] == job["id"])
+        _, cards = _ask(client, monkeypatch, ("deploy", {"job": job["name"], "tag": "1.2"}))
+        got[who] = (job["protected"], job["hook"], look["blocked"], look["changes"]["approval"], run["status"], len(service["envs"]), len(cards))
+        assert client.post(f"/api/runs/{run['no']}/approve").status_code == 403
+    assert got[DEPLOYER] == got[operator] and got[operator][4] == "approval"

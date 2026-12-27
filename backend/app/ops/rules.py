@@ -66,7 +66,7 @@ RULES: dict[str, Rule] = {r.key: r for r in (
          {}, ("notify.failing", "deploy.rollback_failed", "hook.paused", "ops.paused", "ops.unknown")),
     Rule("deploy_missed", "act", "놓친 새 이미지 배포하기", "자동 배포했어야 하는 이미지가 배포되지 않았으면 다시 넣어요. 태그마다 한 번만 해요.", "observe",
          "자동 배포를 켠 작업에서 새 이미지를 놓쳤을 때", {}, ("image.missed",)),
-    Rule("retry_before_change", "act", "연결 문제로 실패하면 다시 시도", "서버를 바꾸기 전에 실패했을 때만, 1분 뒤와 5분 뒤에 다시 배포해요.", "observe",
+    Rule("retry_before_change", "act", "연결 문제로 실패하면 다시 시도", "서버나 클러스터를 바꾸기 전에 실패했을 때만, 1분 뒤와 5분 뒤에 다시 배포해요.", "observe",
          "최대 {tries}번", {"tries": Param("다시 시도할 횟수", 2, 1, 3, "번")}, ("deploy.failed",), sudo=True),
     Rule("rollback_on_failure", "act", "실패하면 이전 버전으로 되돌리기", "배포 단계에서 실패하면 마지막으로 성공한 버전을 다시 배포해요. 파일이나 .env가 바뀌었으면 승인을 받아요.", "observe",
          "운영 보호 작업은 승인을 받아요", {"perDay": Param("작업마다 하루에", 2, 1, 5, "번까지")}, ("deploy.failed",), sudo=True,

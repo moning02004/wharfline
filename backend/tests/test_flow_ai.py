@@ -210,3 +210,26 @@ def test_the_assistant_can_do_no_more_than_the_person(client, job, ai, login):
 def test_it_is_off_without_a_key(client, job):
     assert client.post("/api/ai/chat", json={"messages": [{"role": "user", "text": "hi"}]}).status_code == 400
     assert client.post("/api/ai/act", json={"tool": "pause_auto_ops", "title": "x"}).status_code == 400
+
+
+def test_a_failed_check_after_the_deploy_is_told_apart(client, job):
+    from app import verify
+
+    c = client.get(f"/api/ai/runs/{failed(job, '20초를 기다렸지만 응답이 502 이에요. 기대한 응답은 200 이에요.', step=verify.STEP)}/explain").json()
+    assert c["cause"] == "verify_status" and "확인을 통과하지 못했어요" in c["what"]
+    c = client.get(f"/api/ai/runs/{failed(job, '이 서버에 curl도 wget도 없어서 주소를 확인할 수 없어요.', kind='config', step=verify.STEP)}/explain").json()
+    assert "새 버전은 올라갔지만" in c["what"] and "그대로" not in c["what"] and any(a["kind"] == "rollback" for a in c["actions"])
+
+
+def test_no_card_for_what_the_check_before_a_deploy_stops(client, job, ai, monkeypatch):
+    from app import registryclient
+
+    monkeypatch.setattr(registryclient, "look", lambda *a: (None, "missing"))
+    ai.calls = [("deploy", {"job": job["id"], "tag": "v9"})]
+    assert say(client)["cards"] == [] and ai.said[0][1] and "레지스트리에 없는 버전" in ai.said[0][0]
+    monkeypatch.setattr(registryclient, "look", lambda *a: (None, "denied"))
+    [card] = say(client)["cards"]
+    assert any(x.startswith("주의: 확인하지 못했어요") for x in card["lines"])
+    monkeypatch.setattr(registryclient, "look", lambda *a: (None, "missing"))
+    r, before = client.post("/api/ai/act", json=card), count_runs(job)
+    assert r.status_code == 400 and "레지스트리에 없는 버전" in r.json()["detail"] and count_runs(job) == before

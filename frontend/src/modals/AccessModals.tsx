@@ -7,8 +7,9 @@ import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
 import { Button, Check, ErrorText, Field, Input, Seg, cx } from "../components/ui";
 
 const REPO_RE = /^[^/\s]+\/[^/\s]+$/;
-// 배포 알림 is Owner-only (the server has no such menu), so groups never grant it.
-export const GROUP_MENUS = ROUTES.filter((r) => r.id !== "dashboard" && r.id !== "notify" && r.id !== "webhooks" && r.id !== "services"); // 웹훅 follows 이미지 레지스트리, 서비스 follows 배포 작업
+// The menus a group can grant (the server's store.MENUS). 배포 알림, 자동 대응 and AI go by role; 웹훅 follows 이미지 레지스트리, 서비스 follows 배포 작업, 클러스터 follows 인벤토리.
+const NOT_GRANTED: string[] = ["dashboard", "notify", "ops", "ai", "webhooks", "services", "clusters"];
+export const GROUP_MENUS = ROUTES.filter((r) => !NOT_GRANTED.includes(r.id));
 
 /** `short`: just the count, for tight lists. */
 export function buildsLabel(g: Group, short = false): string {

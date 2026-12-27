@@ -330,10 +330,12 @@ function ConfirmRun({
     ? "빌드 끝나길 기다리는 중…"
     : needsApproval
       ? "승인 요청"
-      : !ready.length
+      : !job.kube && !ready.length
         ? "배포할 서버가 없어요"
         : blocked
           ? "지금은 배포할 수 없어요"
+        : job.kube // one workload, always with an image
+          ? `${resolved} 배포`
         : changes === 1 && hasImage && resolved !== mainNow
           ? `${resolved} 배포 · ${ready.length}대`
           : changes > 1
@@ -533,11 +535,11 @@ function ConfirmRun({
             onRetry={loadRepo}
           />
         )}
-        <PreflightPanel data={look.data} error={look.error} rollback={opt.rollback} onRetry={look.reload} />
+        <PreflightPanel kube={!!job.kube} data={look.data} error={look.error} rollback={opt.rollback} onRetry={look.reload} />
         <details className="group">
-        <summary className="cursor-pointer text-[12.5px] font-medium text-muted hover:text-fg select-none">서버와 배포 방법 자세히 보기</summary>
+        <summary className="cursor-pointer text-[12.5px] font-medium text-muted hover:text-fg select-none">{job.kube ? "클러스터와" : "서버와"} 배포 방법 자세히 보기</summary>
         <div className="flex flex-col gap-5 pt-3">
-        <section className="flex flex-col gap-2">
+        {!job.kube && <section className="flex flex-col gap-2">
           <h4 className="m-0 text-[12px] font-semibold text-muted">
             배포 대상 <span className="font-medium">· {job.inventory} · {ready.length}대</span>
             {ready.some((h) => !hostState(h).ok) && (
@@ -590,13 +592,22 @@ function ConfirmRun({
                 .join(", ")}
             </span>
           )}
-        </section>
+        </section>}
         <div className="rounded-xl bg-surface-2 px-3.5 py-3">
           <KV
             labelWidth={76}
             items={[
-              ["배포 방법", <PlaybookLine job={job} />],
-              ["환경 변수", job.env ? <EnvLink name={job.env} /> : "없음"],
+              ...((job.kube
+                ? [
+                    ["배포 대상", `${job.inventory} 클러스터 · ${job.kube.namespace}`],
+                    ["워크로드", `${job.kube.kind} ${job.kube.name} · 컨테이너 ${job.kube.container}`],
+                    ["배포 방법", "쿠버네티스 · 이미지 버전 바꾸기"],
+                    ["기다리는 시간", `새 버전이 다 뜰 때까지 최대 ${Math.round(job.kube.timeout / 6) / 10}분`],
+                  ]
+                : [
+                    ["배포 방법", <PlaybookLine job={job} />],
+                    ["환경 변수", job.env ? <EnvLink name={job.env} /> : "없음"],
+                  ]) as [string, React.ReactNode][]),
               // Git playbook jobs only: the playbook variables it passes.
               ...(job.playbook.kind === "git" || job.playbook.kind === "local" || job.playbook.kind === "upload"
                 ? ([
@@ -617,7 +628,7 @@ function ConfirmRun({
         <Button
           variant="primary"
           icon={needsApproval ? "lock" : "play"}
-          disabled={!ready.length || blocked || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk}
+          disabled={(!job.kube && !ready.length) || blocked || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk}
           onClick={() => go()}
           autoFocus
         >

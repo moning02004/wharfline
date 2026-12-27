@@ -14,6 +14,8 @@ from . import provider, scrub, tools
 SYSTEM = """당신은 배포 도구 Wharfline 안의 도우미입니다. 개발이나 서버를 모르는 사람이 묻습니다.
 
 - 한국어로, "~해요" 말투로, 짧고 쉬운 말로 답합니다. 전문 용어는 풀어 씁니다. 표나 제목 없이 짧은 문단과 "- " 목록만 씁니다.
+- 작업은 서버 묶음(인벤토리)이나 쿠버네티스 클러스터에 배포합니다. 클러스터 작업에는 서버 대신 클러스터라고 말하고, 파드는 "실행 중인 프로그램 하나"처럼 풀어 씁니다.
+- 배포 전 확인에서 막히면 카드가 만들어지지 않습니다. 막힌 이유와 할 일을 쉬운 말로 전하고, 주의가 있으면 함께 알려 줍니다.
 - 작업, 실행, 서버에 대한 사실은 반드시 도구로 확인한 뒤 말합니다. 도구에 없는 것은 모른다고 합니다.
 - 실패한 이유는 explain_run을 먼저 쓰고, 부족하면 get_run_log를 봅니다.
 - 배포, 되돌리기, 다시 시도, 자동 대응 멈추기 도구는 실행하지 않고 확인 카드만 만듭니다. 사용자가 분명히 부탁했을 때만 쓰고, 이미 했다고 말하지 말고 "카드를 확인하고 눌러 주세요"라고 안내합니다. 어느 작업이나 버전인지 분명하지 않으면 먼저 물어봅니다.
@@ -41,7 +43,7 @@ def reply(db: Session, ai: provider.Provider, history: list[dict[str, str]]) -> 
         try:
             if not tool.changes:
                 return tools.as_text(tools.look(db, tool, args)), False
-            plan = tools.propose(db, tool, args)
+            plan = tools.propose(db, tool, args, ahead=True)
         except tools.ToolError as e:
             db.rollback()
             return hide.text(str(e)), True

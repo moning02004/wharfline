@@ -22,6 +22,12 @@ LABELS = {
     "unknown": "서버가 어디까지 바뀌었는지 알 수 없어요",
     "config": "설정을 확인해야 해요",
 }
+CLUSTER_LABELS = {
+    **LABELS,
+    "before_change": "클러스터를 바꾸기 전에 실패했어요",
+    "change": "새 버전으로 바꾸는 중에 실패했어요",
+    "unknown": "클러스터에서 어디까지 바뀌었는지 알 수 없어요",
+}
 
 
 @dataclass
@@ -37,6 +43,7 @@ class Tracker:
     unseen: set[str] = field(default_factory=set)  # deployed, but it can't tell whether the service is up (app/verify.py)
     config: bool = False  # the run itself can't work as it is set up
     broken: bool = False  # the runner failed: nothing is known
+    cluster: bool = False  # it deploys to a cluster: the names are workloads, not servers
     step: str = ""  # the first step that went wrong
 
     def at(self, step: str) -> None:
@@ -44,7 +51,7 @@ class Tracker:
 
     def result(self) -> dict[str, Any]:
         def out(kind: str, hosts: set[str]) -> dict[str, Any]:
-            return {"kind": kind, "step": self.step, "hosts": sorted(hosts)}
+            return {"kind": kind, "step": self.step, "hosts": sorted(hosts), **({"cluster": True} if self.cluster else {})}
 
         if self.broken or self.lost:
             return out("unknown", self.lost)
@@ -60,10 +67,15 @@ class Tracker:
         return out("before_change", untouched)
 
 
+def label(f: dict[str, Any] | None) -> str:
+    f = f or {}
+    return (CLUSTER_LABELS if f.get("cluster") else LABELS).get(f.get("kind", ""), "")
+
+
 def text(f: dict[str, Any] | None) -> str:
     """One line for people: what kind of failure, where."""
     if not f:
         return ""
     hosts = f.get("hosts") or []
     where = [f"“{f['step']}” 단계" if f.get("step") else "", (", ".join(hosts[:3]) + (f" 외 {len(hosts) - 3}대" if len(hosts) > 3 else "")) if hosts else ""]
-    return " · ".join([LABELS.get(f.get("kind", ""), "")] + [w for w in where if w])
+    return " · ".join([label(f)] + [w for w in where if w])

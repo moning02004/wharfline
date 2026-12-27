@@ -266,3 +266,33 @@ def test_sets_of_visible_jobs_can_be_put_on_another_and_unused_ones_follow_the_r
     assert _attach(client, "at · unused dep", "at.unused").status_code == 403
     login(OPERATOR)
     assert _attach(client, "at · unused op", "at.unused").status_code == 200
+
+
+def test_the_newer_screens_treat_an_operator_as_a_deployer(client, login, operator, monkeypatch):
+    """배포 전 확인, 서비스 and going on to production, 배포 후 확인, and an AI acting for them."""
+    from app.ai import provider
+    from tests.test_flow_ai import Fake
+
+    ref, got = "ghcr.io/acme/op-new", {}
+    login(OWNER, sudo=True)
+    v = {"kind": "http", "url": "http://127.0.0.1:8080/health", "status": 200, "timeout": 30}
+    both = {"groups": [], "members": [DEPLOYER, operator]}
+    stg = client.post("/api/jobs", json=builtin_job("op-new · staging", "staging", ref, editors=both)).json()
+    prod = client.post("/api/jobs", json=builtin_job("op-new · production", "production", ref, editors=both, protected=True)).json()
+    for who in (DEPLOYER, operator):
+        login(who)
+        up = client.post(f"/api/jobs/{stg['id']}/runs", json={"tag": f"v1.{len(got)}.0"})
+        assert up.status_code == 200 and wait_run(client, up.json()["no"])["status"] == "ok", up.text
+        look = client.post(f"/api/jobs/{prod['id']}/preflight", json={"tag": f"v1.{len(got)}.0"})
+        p = next(x for x in client.get("/api/services").json() if x["name"] == "op-new")["promotions"][0]
+        asked = client.post(f"/api/jobs/{prod['id']}/runs", json={"tag": p["tag"], "extraTags": p["extraTags"]}).json()
+        assert _forbidden(client.post(f"/api/runs/{asked['no']}/approve"))
+        fake = Fake([("deploy", {"job": stg["id"], "tag": "v1.0.0"}), ("pause_auto_ops", {})])
+        monkeypatch.setattr(provider, "current", lambda db, fake=fake: fake)
+        cards = client.post("/api/ai/chat", json={"messages": [{"role": "user", "text": "배포"}]}).json()["cards"]
+        mine = client.post("/api/jobs", json=builtin_job(f"op-check-{len(got)}", "staging", "nginx:1.27", verify=v))
+        login(OWNER)
+        client.post(f"/api/runs/{asked['no']}/reject")
+        got[who] = (look.status_code, look.json()["changes"]["approval"], p["ok"], asked["status"], [c["tool"] for c in cards], mine.status_code, mine.json().get("verify"))
+    assert got[DEPLOYER] == got[operator]
+    assert got[operator][2:] == (True, "approval", ["deploy"], 200, v)

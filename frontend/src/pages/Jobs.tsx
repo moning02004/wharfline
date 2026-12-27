@@ -671,7 +671,7 @@ export function JobDetail() {
                   </>,
                 ],
                 j.kube
-                  ? ["워크로드", <span>{j.kube.kind} {j.kube.name} <span className="text-faint">· 컨테이너 {j.kube.container} · 제한 시간 {Math.round(j.kube.timeout / 6) / 10}분</span></span>, "!whitespace-normal"]
+                  ? [<Term k="workload" />, <span>{j.kube.kind} {j.kube.name} <span className="text-faint">· 컨테이너 {j.kube.container} · 제한 시간 {Math.round(j.kube.timeout / 6) / 10}분</span></span>, "!whitespace-normal"]
                   : [<Term k="agent">서버</Term>, <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
                 ...(j.servicePath ? ([["배포 폴더", <span className="font-mono text-[12.5px]">{j.servicePath}</span>]] as [string, React.ReactNode][]) : []),
                 ...(j.filesVer
@@ -736,7 +736,7 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
-                [<Term k="verify" />, j.verify ? <span className="break-all">{verifyText(j.verify)}</span> : <span className="text-muted">꺼짐</span>, "!whitespace-normal"],
+                ...(j.kube ? [] : ([[<Term k="verify" />, j.verify ? <span className="break-all">{verifyText(j.verify)}</span> : <span className="text-muted">꺼짐</span>, "!whitespace-normal"]] as [React.ReactNode, React.ReactNode, string][])),
                 [<Term k="protected">안전장치</Term>, [j.protected && "운영 보호", j.rollback && `실패 시 되돌리기${rollbackRule.suffix}`].filter(Boolean).join(" · ") || "없음"],
                 [
                   "권한",

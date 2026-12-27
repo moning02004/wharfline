@@ -17,10 +17,11 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import executor, registryclient, runner, services
+from . import deployers, executor, registryclient, runner, services
 from . import models as m
 from . import store as s
 from .agenthub import HUB
+from .k8s import look as clusters
 from .ops import health, hold, jobconfig
 
 FRESH = 60.0  # an agent heard from this recently is there, also right after Wharfline itself started
@@ -69,7 +70,10 @@ async def look(db: Session, wanted: list[Wanted]) -> None:
 
 
 def made_there(job: m.Job) -> bool:
-    """May the image come from somewhere else than its registry? The servers build it, or a playbook of the member's own does the work."""
+    """May the image come from somewhere else than its registry? The servers build it, or a playbook of the member's own does the work.
+    A cluster always pulls."""
+    if job.deploy_kind == "kubernetes":
+        return False
     if job.script is None:
         return job.repo != s.BUILTIN_REPO
     return any(BUILDS_THERE.search(st["run"]) for st in job.script) or any(BUILD_KEY.search(f["content"]) for f in job.files or [])
@@ -148,6 +152,28 @@ def disk(hosts: list[m.Host], now: float) -> dict[str, Any] | None:
     return item("disk", label, "pass", text)
 
 
+# ---------- a cluster ----------
+
+def cluster(db: Session, job: m.Job, seen: clusters.Seen) -> list[dict[str, Any]]:
+    """What takes the place of the servers and their disks for a job that deploys to Kubernetes."""
+    label, name = "클러스터에 연결돼 있나요", deployers.of(job).place(db, job.to_dict())
+    if seen.away:
+        return [item("cluster", label, "block", seen.away, "리소스 › 클러스터에서 연결을 확인하고 연결 테스트를 해 주세요.")]
+    if seen.unsure:
+        return [item("cluster", label, "warn", f"확인하지 못했어요: {seen.unsure}", "배포는 할 수 있지만 클러스터가 받아 주지 않으면 실패해요.")]
+    out, label = [item("cluster", label, "pass", f"{name}에 연결돼 있어요")], "배포할 워크로드가 있나요"
+    what = f"{job.kube['kind']} {job.kube['name']}"
+    if seen.refused:
+        out.append(item("workload", label, "block", seen.refused, "작업 편집에서 네임스페이스와 워크로드를 확인하거나, 클러스터를 관리하는 사람에게 알려 주세요."))
+    elif not seen.want:
+        out.append(item("workload", label, "warn", f"{what}의 파드 수가 0이에요", "배포해도 뜨는 파드가 없어요. 서비스를 켜려면 파드 수를 늘려 주세요."))
+    elif (seen.ready or 0) < seen.want:
+        out.append(item("workload", label, "warn", f"{what}의 파드 {seen.want}개 중 {seen.ready or 0}개만 준비돼 있어요", "지금도 문제가 있어요. 새 버전으로 고치는 중이 아니라면 까닭을 먼저 확인해 주세요."))
+    else:
+        out.append(item("workload", label, "pass", f"{what} · 파드 {seen.want}개가 모두 준비돼 있어요"))
+    return out
+
+
 # ---------- the rest ----------
 
 def settings(db: Session, job: m.Job) -> dict[str, Any] | None:
@@ -196,15 +222,23 @@ def failed_before(db: Session, job: m.Job, wanted: list[Wanted]) -> dict[str, An
 
 async def checks(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[str, str] | None = None, approving: int | None = None) -> list[dict[str, Any]]:
     wanted = versions(db, job.to_dict(), tag, extra)
-    await look(db, wanted)
-    return judge(db, job, groups, wanted, approving)
+    if job.deploy_kind != "kubernetes":
+        await look(db, wanted)
+        return judge(db, job, groups, wanted, approving)
+    conn = clusters.conn_of(db, job)
+    _, seen = await asyncio.gather(look(db, wanted), asyncio.to_thread(clusters.ask, conn, job.kube))
+    return judge(db, job, groups, wanted, approving, seen)
 
 
-def judge(db: Session, job: m.Job, groups: list[str], wanted: list[Wanted], approving: int | None = None) -> list[dict[str, Any]]:
-    """The checks, once the registries have been asked (`why` of each wanted image). Doesn't wait for anything."""
+def judge(db: Session, job: m.Job, groups: list[str], wanted: list[Wanted], approving: int | None = None, seen: clusters.Seen | None = None) -> list[dict[str, Any]]:
+    """The checks, once the registries (`why` of each wanted image) and the cluster (`seen`) have been asked. Doesn't wait for anything."""
     now = time.time()
-    inv, hosts = targets(db, job, groups)
-    found = [images(job, wanted), servers(job, inv, hosts, now), disk(hosts, now), others(db, job, approving), settings(db, job), went_back(job, wanted) or failed_before(db, job, wanted)]
+    if job.deploy_kind == "kubernetes":
+        there = cluster(db, job, seen or clusters.last(db, job))
+    else:
+        inv, hosts = targets(db, job, groups)
+        there = [servers(job, inv, hosts, now), disk(hosts, now)]
+    found = [images(job, wanted), *there, others(db, job, approving), settings(db, job), went_back(job, wanted) or failed_before(db, job, wanted)]
     return [x for x in found if x]
 
 
@@ -254,13 +288,14 @@ def changes(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[st
     then, now = last.config if last else None, jobconfig.of(db, job)
     inv, hosts = targets(db, job, groups)
     user = job.run_user or (inv.ssh_user if inv else "")
+    kube = {**{k: job.kube[k] for k in ("namespace", "kind", "name", "container")}, "cluster": deployers.of(job).place(db, j)} if job.deploy_kind == "kubernetes" else None
     also = []
     if then and then.get("files") != now["files"]:
         also.append("배포 파일이 지난 배포 뒤로 바뀌었어요")
     if then and then.get("setup") != now["setup"]:
         also.append("작업 설정이 지난 배포 뒤로 바뀌었어요")
     asks = job.protected and not s.can(me, "run_protected")
-    return {"versions": rows, "servers": [h.name for h in hosts if not out_of_reach(h, user)], "inventory": job.inventory, "env": env_change(db, job, then, now), "also": also,
+    return {"versions": rows, "servers": [h.name for h in hosts if not out_of_reach(h, user)], "inventory": job.inventory, "kube": kube, "env": env_change(db, job, then, now), "also": also,
             "approval": {"needed": asks, "protected": job.protected,
                          "text": "Owner나 Admin이 승인하면 시작돼요" if asks else "운영 보호 작업이에요. 승인 권한이 있어서 바로 시작돼요" if job.protected else "승인 없이 바로 시작돼요"},
             "verify": job.verify}

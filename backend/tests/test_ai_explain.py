@@ -43,3 +43,32 @@ def test_the_end_of_a_long_log_is_kept():
     text, cut = explain.excerpt([f"line {i}" for i in range(500)], 10)
     assert text.splitlines()[-1] == "line 499" and cut == 490
     assert explain.excerpt(["x" * 100] * 50, 50, 1000)[1] == 41
+
+
+CHECKED = [
+    ("20초를 기다렸지만 응답이 502 이에요. 기대한 응답은 200 이에요.", "verify_status"), ("60초 동안 연결되지 않았어요.", "verify_silent"),
+    ("이 서버에 curl도 wget도 없어서 주소를 확인할 수 없어요.", "verify_cannot"), ("이 계정으로는 docker를 볼 수 없어서 컨테이너를 확인할 수 없어요.", "verify_cannot"),
+    ("api-1: 계속 재시작돼요 (종료 코드 1)", "verify_crash"), ("20초 동안 정상이 되지 않았어요. api-1: 준비 중이에요", "verify_slow"),
+]
+
+
+@pytest.mark.parametrize("line,key", CHECKED)
+def test_what_the_check_after_a_deploy_said(line, key):
+    cause, shown = explain.find_cause(["ok: [web-1]", line, "failed: [web-1]"], explain.VERIFY_CAUSES + explain.CAUSES)
+    assert cause and cause.key == key and shown == line
+
+
+KUBE = [
+    ("web-1: 이미지를 받지 못했어요 · 레지스트리가 로그인을 요구해요 (imagePullSecrets를 확인해 주세요)", "registry_auth"), ("web-1: 이미지를 받지 못했어요", "image_pull"),
+    ("web-1: 계속 죽어요 (3번 다시 시작) · 메모리를 너무 많이 써서 꺼졌어요", "memory"), ("web-1: 설정을 찾지 못해 시작하지 못했어요 (ConfigMap·Secret 확인) · x", "kube_config"),
+    ("네임스페이스에 정해 둔 자원 한도를 넘어서 파드를 만들지 못했어요", "resources"), ("web-1: 들어갈 수 있는 노드가 없어요 · x", "node"),
+    ("✘ shop 네임스페이스에 Deployment web이(가) 없어요", "workload"), ("✘ 권한이 없어요: deployments is forbidden", "kube_auth"),
+    ("✘ 클러스터가 응답하지 않아요 (시간 초과)", "connection"), ("✘ 5분 안에 새 파드가 모두 준비되지 않았어요", "not_ready"),
+]
+
+
+@pytest.mark.parametrize("line,key", KUBE)
+def test_what_a_cluster_said(line, key):
+    cause, shown = explain.find_cause(["준비된 파드 1/2", line, "✘ 배포 실패"], explain.KUBE_CAUSES)
+    assert cause and cause.key == key and shown == line
+    assert "서버에서" not in cause.why + cause.fix

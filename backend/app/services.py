@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sqlalchemy.orm import object_session
+
 from . import models as m
 
 # (key, shown as, how far along, words in a job's or an inventory's name)
@@ -27,13 +29,19 @@ def words(name: str) -> list[str]:
 
 
 def env_of(job: m.Job) -> tuple[str, str, int]:
-    """Its environment, from the job's name, else its inventory's; ("", …, -1) when neither says."""
-    for name in (job.name, job.inventory):
+    """Its environment, from the job's name, else its inventory's (or namespace's, or what its cluster is for);
+    ("", …, -1) when none says."""
+    place, cluster = job.inventory, ""
+    if job.deploy_kind == "kubernetes":
+        place, db = job.kube["namespace"], object_session(job)
+        c = db.get(m.Cluster, job.kube["cluster"]) if db else None
+        cluster = c.env if c else ""
+    for name in (job.name, place, cluster):
         got = set(words(name))
         for key, label, rank, names in reversed(ENVS):
             if got & names:
                 return key, label, rank
-    return "", job.inventory, -1
+    return "", place, -1
 
 
 def app_of(job: m.Job) -> str:

@@ -207,7 +207,7 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
             if r.status == "bad":
                 tags = [r.tag] if r.tag and r.tag != "-" else []
                 tags += [f"{k} {v}" for k, v in (r.extra_tags or {}).items()]
-                why = failure.LABELS.get((r.failure or {}).get("kind", ""), "")
+                why = failure.label(r.failure)
                 if back := ready.get(r.job_id):
                     approvals.pop(back.no)
                     out.append({"kind": "approval", "tone": "bad", "title": f"{r.job} 배포 실패", "run": back.no,

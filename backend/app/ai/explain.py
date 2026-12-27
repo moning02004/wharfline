@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
-from .. import repofiles, runner
+from .. import repofiles, runner, verify
 from .. import store as s
 from ..ops import act
 from . import provider
@@ -30,7 +30,7 @@ class Cause:
     pattern: re.Pattern[str]
     why: str
     fix: str  # what helps, before trying again
-    to: str = ""  # where it is fixed: job | registries | inventory | envs | server | repos
+    to: str = ""  # where it is fixed: job | registries | inventory | clusters | envs | repos
     retry: bool = True  # trying again without fixing anything can work
 
 
@@ -75,6 +75,56 @@ CAUSES = [
        "서버와 연결이 되지 않았거나 중간에 끊겼어요.", "서버가 켜져 있는지 인벤토리에서 확인해 주세요.", "inventory", True),
 ]
 
+# 배포 후 확인 (app/verify.py) failed: the new version is up there, the question is whether it answers.
+VERIFY_CAUSES = [
+    _c("verify_cannot", r"확인할 수 없어요\.|찾지 못해서 확인할 수 없",
+       "새 버전은 올렸지만, 서버에서 잘 떴는지 확인할 방법이 없었어요. 새 버전이 고장 났다는 뜻은 아니에요.", "서비스를 직접 열어 보고, 작업의 ‘배포 후 확인’ 방법을 바꿔 주세요.", "job"),
+    _c("verify_crash", r"계속 재시작돼요|꺼졌어요 \(종료 코드|떠 있는 컨테이너가 없어요|자꾸 다시 시작돼요",
+       "새 버전이 켜지자마자 꺼지기를 되풀이했어요. 새 버전의 오류나 빠진 설정값 때문일 때가 많아요.", "이전 버전으로 되돌린 뒤, 새 버전에서 바뀐 내용을 개발자에게 확인해 달라고 해 주세요."),
+    _c("verify_status", r"응답이 \d{3} 이에요|응답 \d{3} · .*기다려요",
+       "새 버전이 떴지만, 확인용 주소가 기대한 대로 답하지 않았어요. 서비스 안에서 오류가 났거나 확인 주소가 바뀌었을 수 있어요.", "이전 버전으로 되돌리고, 개발자에게 이 응답 번호를 알려 주세요. 주소가 바뀐 거라면 작업의 ‘배포 후 확인’을 고쳐 주세요."),
+    _c("verify_silent", r"연결되지 않았어요|연결되지 않아요",
+       "새 버전을 올렸지만, 정해 둔 시간 안에 서비스가 답하지 않았어요. 켜지다가 멈췄거나, 켜지는 데 오래 걸렸을 수 있어요.", "이전 버전으로 되돌리고 개발자에게 확인해 달라고 해 주세요. 원래 오래 걸리는 서비스라면 작업의 ‘배포 후 확인’ 시간을 늘려 주세요."),
+    _c("verify_slow", r"동안 정상이 되지 않았어요",
+       "새 버전을 올렸지만, 정해 둔 시간 안에 정상이 되지 않았어요.", "이전 버전으로 되돌린 뒤, 새 버전에서 바뀐 내용을 개발자에게 확인해 달라고 해 주세요."),
+]
+
+# What a deploy to Kubernetes says when it fails (app/k8s: state.py, rollout.py, client.py).
+KUBE_CAUSES = [
+    _c("registry_auth", r"레지스트리가 로그인을 요구해요",
+       "클러스터가 이미지를 받으려고 했지만, 이미지 저장소(레지스트리)가 로그인을 요구했어요. 클러스터에 등록한 로그인 정보가 없거나 만료됐을 수 있어요.",
+       "클러스터를 관리하는 사람에게 레지스트리 로그인 정보(imagePullSecrets)를 확인해 달라고 해 주세요.", "clusters"),
+    _c("image_missing", r"레지스트리에 이 태그가 없어요|이미지 이름이 잘못됐어요|이미지.*(?:찾을 수 없|찾지 못)|manifest unknown",
+       "배포하려는 버전의 이미지가 이미지 저장소(레지스트리)에 없어요. 빌드가 아직 안 끝났거나 버전 이름이 다를 수 있어요.", "빌드가 끝났는지, 버전 이름이 맞는지 확인해 주세요.", "registries"),
+    _c("rate_limit", r"toomanyrequests|too many requests|pull rate limit",
+       "이미지 저장소(레지스트리)가 정해 둔 내려받기 횟수를 넘었어요.", "조금 기다렸다가 다시 시도하거나, 레지스트리에 로그인 정보를 등록해 주세요.", "registries", True),
+    _c("image_pull", r"이미지를 받지 못했어요",
+       "클러스터가 새 버전의 이미지를 받지 못했어요. 이미지 저장소(레지스트리)와 연결이 잠깐 끊겼거나 접근이 막혔을 수 있어요.", "레지스트리가 열려 있는지 확인하고 다시 시도해 주세요.", "registries", True),
+    _c("memory", r"메모리를 너무 많이 써서 꺼졌어요",
+       "새 버전이 허락된 것보다 메모리를 많이 써서 강제로 꺼졌어요.", "이전 버전으로 되돌리고, 개발자에게 메모리 한도를 늘리거나 사용량을 줄여 달라고 해 주세요."),
+    _c("kube_config", r"설정을 찾지 못해 시작하지 못했어요",
+       "새 버전이 쓰는 설정값(ConfigMap이나 Secret)이 클러스터에 없어서 켜지지 못했어요.", "개발자나 클러스터를 관리하는 사람에게 빠진 설정을 넣어 달라고 해 주세요."),
+    _c("crash", r"계속 죽어요|: 꺼졌어요|컨테이너를 시작하지 못했어요",
+       "새 버전이 켜지자마자 꺼지기를 되풀이했어요. 새 버전의 오류나 빠진 설정값 때문일 때가 많아요.", "이전 버전으로 되돌린 뒤, 새 버전에서 바뀐 내용을 개발자에게 확인해 달라고 해 주세요."),
+    _c("resources", r"자원이 부족해서|자원 한도를 넘어서",
+       "클러스터에 남은 자리(CPU나 메모리)가 모자라서 새 버전을 띄우지 못했어요.", "클러스터를 관리하는 사람에게 자원을 늘리거나 안 쓰는 것을 줄여 달라고 해 주세요.", "clusters"),
+    _c("node", r"들어갈 수 있는 노드가 없어요|파드를 만들지 못했어요",
+       "클러스터 안에 새 버전을 띄울 수 있는 자리를 찾지 못했어요. 클러스터의 규칙이나 노드(서버) 상태 때문일 수 있어요.", "클러스터를 관리하는 사람에게 이 화면을 보여 주세요.", "clusters"),
+    _c("workload", r"네임스페이스에 .*없어요|에 컨테이너 .*없어요|워크로드가 지워졌어요",
+       "배포할 대상(워크로드)이 클러스터에 없어요. 이름이 바뀌었거나 지워졌을 수 있어요.", "작업 편집에서 네임스페이스와 워크로드를 다시 골라 주세요.", "job"),
+    _c("workload_setup", r"롤아웃이 멈춰 있어요|OnDelete라",
+       "이 워크로드는 새 버전이 저절로 퍼지지 않게 설정돼 있어요.", "클러스터를 관리하는 사람에게 이 설정을 바꿔 달라고 해 주세요."),
+    _c("kube_auth", r"로그인을 거부했어요|인증서를 받아 주지 않아요|권한이 없어요|CA와 맞지 않아요|접속 정보를 풀지 못했어요",
+       "클러스터가 Wharfline의 접속을 받아 주지 않았어요. 접속 정보가 만료됐거나 권한이 모자랄 수 있어요.", "클러스터 메뉴에서 접속 정보를 새로 넣고 연결 테스트를 해 주세요.", "clusters"),
+    _c("overwritten", r"누군가 이미지를 다른 것으로 바꿨어요",
+       "배포하는 사이에 다른 사람이나 다른 도구가 같은 곳의 버전을 바꿨어요.", "누가 바꿨는지 먼저 확인한 뒤 다시 배포해 주세요."),
+    _c("connection", r"클러스터에 연결할 수 없어요|클러스터가 응답하지 않아요|연결을 거부했어요|클러스터가 지워졌어요",
+       "클러스터와 연결이 되지 않았거나 중간에 끊겼어요.", "클러스터 메뉴에서 연결 테스트를 해 주세요.", "clusters", True),
+    _c("not_ready", r"새 파드가 .*준비되지 않았어요|준비 확인을 통과하지 못했어요",
+       "새 버전이 정해 둔 시간 안에 “준비됐어요”라고 답하지 못했어요. 켜지다가 멈췄거나, 켜지는 데 오래 걸렸을 수 있어요.",
+       "이전 버전으로 되돌린 뒤 개발자에게 확인해 달라고 해 주세요. 원래 오래 걸리는 서비스라면 작업의 기다리는 시간을 늘려 주세요."),
+]
+
 STATE = {  # what the servers are like now
     "before_change": "서버를 바꾸기 전에 멈춰서, 지금 서비스는 배포 전 그대로예요.",
     "change": "서버에서 새 버전으로 바꾸는 중에 멈췄어요. 서비스가 정상인지 확인이 필요해요.",
@@ -82,19 +132,29 @@ STATE = {  # what the servers are like now
     "unknown": "작업 도중에 서버와 연락이 끊겨서, 어디까지 바뀌었는지 알 수 없어요.",
     "config": "설정에 문제가 있어서 시작하지 못했어요. 서버는 배포 전 그대로예요.",
 }
+KUBE_STATE = {
+    "before_change": "클러스터를 바꾸기 전에 멈춰서, 지금 서비스는 배포 전 그대로예요.",
+    "change": "클러스터에는 새 버전이 설정됐지만 다 뜨지 못했어요. 이전 버전이 아직 요청을 받고 있을 수 있지만, 서비스가 정상인지 확인이 필요해요.",
+    "unknown": "작업 도중에 클러스터의 상태를 더 볼 수 없게 돼서, 어디까지 바뀌었는지 알 수 없어요.",
+    "config": "설정에 문제가 있어서 시작하지 못했어요. 지금 서비스는 배포 전 그대로예요.",
+}
+VERIFY_STATE = {
+    "change": "새 버전을 올리는 것까지는 됐지만, 서비스가 정상인지 보는 확인을 통과하지 못했어요.",
+    "config": "새 버전은 올라갔지만, 서비스가 잘 떴는지는 확인하지 못했어요.",
+}
 NO_CAUSE = "로그에서 잘 알려진 원인은 찾지 못했어요. 아래 로그의 빨간 줄을 확인하거나 개발자에게 이 화면을 보여 주세요."
 GO = {  # to: (label, page, the menu it needs)
     "job": ("작업 설정 보기", "/jobs/{job}", "jobs"), "registries": ("레지스트리 확인", "/registries", "registries"), "envs": ("환경 변수 확인", "/envs", "envs"),
-    "inventory": ("서버 확인", "/inventory", "inventory"), "repos": ("저장소 확인", "/repos", "repos"),
+    "inventory": ("서버 확인", "/inventory", "inventory"), "clusters": ("클러스터 확인", "/clusters", "inventory"), "repos": ("저장소 확인", "/repos", "repos"),
 }
 
 
 TITLE = re.compile(r"\s*(?:\$ |(?:TASK|PLAY|RUNNING HANDLER) (?:\[|RECAP))")  # repeats a command or names a step: says nothing about what happened
 
 
-def find_cause(lines: list[str]) -> tuple[Cause | None, str]:
+def find_cause(lines: list[str], causes: list[Cause] = CAUSES) -> tuple[Cause | None, str]:
     """The cause and the line that shows it (its last appearance)."""
-    for cause in CAUSES:
+    for cause in causes:
         for line in reversed(lines):
             if not TITLE.match(line) and cause.pattern.search(line):
                 return cause, line.strip()
@@ -149,13 +209,16 @@ def run_card(db: Session, rec: m.Run, who: m.Member | None, scrub: Scrubber) -> 
     """무슨 일이 있었나 / 왜 그런가 / 지금 할 수 있는 것, for a failed run."""
     job = db.get(m.Job, rec.job_id) if rec.job_id else None
     lines, failure = log_lines(db, rec), rec.failure or {}
-    cause, line = find_cause(lines)
+    kube = bool(failure.get("cluster")) or (job is not None and job.deploy_kind == "kubernetes")
+    checking = failure.get("step") == verify.STEP
+    cause, line = find_cause(lines, KUBE_CAUSES if kube else VERIFY_CAUSES + CAUSES if checking else CAUSES)
+    state = {**STATE, **(KUBE_STATE if kube else VERIFY_STATE if checking else {})}
     kind, step, hosts = failure.get("kind", ""), failure.get("step", ""), failure.get("hosts") or []
     where = f" “{step}” 단계에서" if step else ""
     on = f" ({', '.join(hosts[:3])}{f' 외 {len(hosts) - 3}대' if len(hosts) > 3 else ''})" if hosts else ""
     version = act.version(rec)
     what = f"{rec.job}에 {version}{act.josa(version)} 배포하다가{where} 실패했어요{on}. " if version != rec.job else f"{rec.job} 배포가{where} 실패했어요{on}. "
-    out: dict[str, Any] = {"run": rec.no, "what": what + STATE.get(kind, "서버가 어디까지 바뀌었는지는 기록에 없어요."),
+    out: dict[str, Any] = {"run": rec.no, "what": what + state.get(kind, "어디까지 바뀌었는지는 기록에 없어요."),
                            "why": cause.why if cause else NO_CAUSE, "fix": cause.fix if cause else "", "cause": cause.key if cause else None,
                            "line": line, "kind": kind or None, "resolved": None, "actions": []}
     newer = db.scalar(select(m.Run).where(m.Run.job_id == rec.job_id, m.Run.no > rec.no, m.Run.status == "ok").order_by(m.Run.no.desc()).limit(1))
@@ -165,11 +228,11 @@ def run_card(db: Session, rec: m.Run, who: m.Member | None, scrub: Scrubber) -> 
                            "text": f"그 뒤 #{newer.no} 배포가 성공해서 지금은 괜찮아요." if newer.status == "ok" else f"그 뒤에 새 배포 #{newer.no}{act.josa(str(newer.no), '이', '가')} 있어요. 지금 상태는 그쪽을 봐 주세요."}
         out["actions"].append({"kind": "run", "label": f"#{newer.no} 보기", "run": newer.no, "hint": ""})
     elif job:
-        out["actions"] = _actions(db, rec, job, who, kind, cause)
+        out["actions"] = _actions(db, rec, job, who, kind, cause, checking)
     return scrub.data(out)
 
 
-def _actions(db: Session, rec: m.Run, job: m.Job, who: m.Member | None, kind: str, cause: Cause | None) -> list[dict[str, Any]]:
+def _actions(db: Session, rec: m.Run, job: m.Job, who: m.Member | None, kind: str, cause: Cause | None, checking: bool = False) -> list[dict[str, Any]]:
     """The best thing to do first. `hint`: why, or what to watch for."""
     ask = " 운영 보호 작업이라 승인을 받을 수 있어요." if job.protected else ""
     todo: list[dict[str, Any]] = []
@@ -187,14 +250,17 @@ def _actions(db: Session, rec: m.Run, job: m.Job, who: m.Member | None, kind: st
 
     back = back_to(db, job)
     if kind in ("unknown", "partial"):
-        go("inventory", "서버가 연결돼 있는지 먼저 확인해 주세요.")
-    if back and kind not in ("before_change", "config") and s.can(who, "run"):
+        if job.deploy_kind == "kubernetes":
+            go("clusters", "클러스터에 연결돼 있는지 먼저 확인해 주세요.")
+        else:
+            go("inventory", "서버가 연결돼 있는지 먼저 확인해 주세요.")
+    if back and (checking or kind not in ("before_change", "config")) and s.can(who, "run"):
         todo.append({"kind": "rollback", "label": f"{back['label']}{act.josa(back['label'], '으로', '로')} 되돌리기", "jobId": job.id, "tag": back["tag"],
                      "hint": "마지막으로 성공한 버전이에요. 데이터베이스 변경은 되돌리지 못해요." + ask})
     if cause and cause.to:
         go(cause.to, cause.fix)
     fixed = cause is not None and not cause.retry
-    again("서버가 바뀐 상태를 확인한 뒤에 눌러 주세요." if kind == "unknown" else "원인을 고친 뒤에 눌러 주세요." if fixed or kind == "config"
+    again("어디까지 바뀌었는지 확인한 뒤에 눌러 주세요." if kind == "unknown" else "원인을 고친 뒤에 눌러 주세요." if fixed or kind == "config"
           else "잠깐의 연결 문제였다면 이걸로 해결돼요." if cause else "일시적인 문제였다면 이걸로 해결돼요.")
     return todo
 
@@ -203,6 +269,7 @@ def _actions(db: Session, rec: m.Run, job: m.Job, who: m.Member | None, kind: st
 
 EVENTS: dict[str, tuple[str, str, str]] = {  # kind: (why, what to do, where)
     "host.offline": ("서버가 꺼졌거나 인터넷이 끊겼거나, 서버 안의 Wharfline 에이전트가 멈췄을 때 이래요. 서비스가 꺼졌다는 뜻은 아니에요.", "서비스에 접속되는지 먼저 보고, 서버가 켜져 있는지 확인해 주세요.", "inventory"),
+    "cluster.offline": ("클러스터가 꺼졌거나 네트워크가 끊겼거나, Wharfline의 접속 정보가 만료됐을 때 이래요. 서비스가 꺼졌다는 뜻은 아니에요.", "서비스에 접속되는지 먼저 보고, 클러스터 메뉴에서 연결 테스트를 해 주세요.", "clusters"),
     "system.network": ("여러 서버가 동시에 끊긴 건 서버 하나하나보다 네트워크나 Wharfline 주소가 원인일 때가 많아요.", "인터넷 연결과 Wharfline 주소가 바뀌지 않았는지 확인해 주세요.", "inventory"),
     "host.disk": ("쓰지 않는 이미지나 로그가 쌓이면 디스크가 차요. 가득 차면 배포가 실패하고 서비스가 멈출 수 있어요.", "안 쓰는 Docker 이미지와 오래된 로그를 지워 주세요.", "inventory"),
     "host.memory": ("프로그램이 메모리를 많이 쓰고 있어요. 모자라면 서버가 프로그램을 강제로 꺼요.", "메모리를 많이 쓰는 컨테이너를 확인하고, 계속되면 메모리를 늘려 주세요.", "inventory"),
