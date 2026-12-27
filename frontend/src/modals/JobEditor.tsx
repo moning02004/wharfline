@@ -10,6 +10,7 @@ import { useEditEnv } from "./EnvPatchModal";
 import { GroupSelect } from "../components/GroupSelect";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead, YesNoModal } from "../components/Modal";
+import { VerifyField, verifyBody, verifyDraft, verifyError } from "../components/VerifyField";
 import { GuideContext, JOB_STEPS, TipSpot, type JobStepId, type TipId } from "./JobGuide";
 import { copyText, NewHostModal, NewInventoryModal, NewKeyModal, NewRegistryModal } from "./ResourceModals";
 import { RunUserField } from "./AgentModals";
@@ -473,6 +474,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     (job?.buildRepos ?? []).map((r) => ({ id: ++stepSeq, url: r.url || r.repo, branch: r.branch ?? "", images: r.images, on: r.on, check: r.check })),
   );
   const [links, setLinks] = useState<LinkDraft[]>(() => (job?.links ?? []).map((l) => ({ ...l, id: ++stepSeq })));
+  const [verify, setVerify] = useState(() => verifyDraft(job?.verify));
   const [sites, setSites] = useState<SiteDraft[]>(() => (job?.sites ?? []).map((x) => ({ ...x, id: ++stepSeq })));
   const [prot, setProt] = useState(job ? job.protected : true);
   const lock = job?.lock ?? true; // kept as saved: a job always deploys one run at a time now
@@ -743,6 +745,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
         return "";
       }
       case "access": {
+        const badVerify = verifyError(verify);
+        if (badVerify) return badVerify;
         if (fixedSafety) return ""; // the server keeps the saved rows
         if (delay.trim() && !/^\d{1,3}$/.test(delay.trim())) return "빌드 완료 대기 시간은 0에서 600 사이의 초로 적어 주세요.";
         if (delay.trim() && +delay > 600) return "빌드 완료 대기 시간은 600초까지 정할 수 있어요.";
@@ -874,6 +878,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     buildRepos: usedRepos.map((r) => ({ url: r.url.trim(), branch: r.branch.trim(), images: pickedImages(r, imageChoices), on: r.on })),
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     ...(fixedSafety ? {} : { sites: sites.filter((x) => x.domain.trim() || x.target.trim()).map((x) => ({ domain: x.domain.trim(), target: x.target.trim() })) }),
+    verify: verifyBody(verify),
     protected: prot,
     lock,
     rollback: rb,
@@ -991,7 +996,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   const rollbackRule = useRollbackRule();
-  const safetySummary = [prot && "운영 보호", rb && `실패 시 되돌리기${rollbackRule.suffix}`, hook && "자동 배포"].filter(Boolean).join(", ") || "모두 꺼짐";
+  const safetySummary = [prot && "운영 보호", rb && `실패 시 되돌리기${rollbackRule.suffix}`, hook && "자동 배포", verify.on && "배포 후 확인"].filter(Boolean).join(", ") || "모두 꺼짐";
   const editorsSummary = (() => {
     const g = edGroups.map((id) => allGroups.find((x) => x.id === id)?.name ?? id);
     const parts = [g.length ? `그룹 ${g.join(", ")}` : "", edMembers.length ? `멤버 ${edMembers.length}명` : ""].filter(Boolean);
@@ -2025,6 +2030,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                 />
                 {fixedSafety && <div className="px-3.5 py-2 text-[12px] text-muted">운영 보호와 자동 배포는 Owner나 Admin만 바꿀 수 있어요.</div>}
                 <Toggle checked={rb} onChange={setRb} title="실패 시 되돌리기" desc={rollbackRule.desc(prot)} />
+                <VerifyField value={verify} onChange={setVerify} />
               </div>
               </TipSpot>
             </Field>

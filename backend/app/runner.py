@@ -28,6 +28,7 @@ from . import repofiles
 from . import notify
 from . import models as m
 from . import store as s
+from . import verify as verifier
 from .db import SessionLocal
 from .ops import events as ops_events
 from .ops import act as ops_act, hold, jobconfig, loop as ops_loop
@@ -215,6 +216,14 @@ def build_ssh_script(db: Session, job: dict, groups: list[str], no: int, tag: st
 
 
 def build_script(db: Session, job: dict, groups: list[str], no: int, tag: str, trigger: str) -> list[dict[str, Any]]:
+    steps = _build_script(db, job, groups, no, tag, trigger)
+    if job.get("verify"):
+        hosts = [h["name"] for h in s.target_hosts(s.inv_of(db, job), groups) if not s.host_skip(h)]
+        steps.append(verifier.simulated_step(job, any(st.get("fail") for st in steps), hosts))
+    return steps
+
+
+def _build_script(db: Session, job: dict, groups: list[str], no: int, tag: str, trigger: str) -> list[dict[str, Any]]:
     if job.get("script") is not None:
         return build_ssh_script(db, job, groups, no, tag, trigger)
     inv = s.inv_of(db, job)
@@ -608,27 +617,22 @@ def wanted_images(job: m.Job, main_tag: str | None, extra: dict[str, str]) -> li
         (x["ref"], extra[x["var"]]) for x in job.extra_images or [] if x.get("var") and x["var"] in extra]
 
 
-def registry_digest(db: Session, ref: str, tag: str) -> str | None:
-    """What the registry has for ref:tag, with the saved login. Asks over the network."""
+def ask_registry(db: Session, ref: str, tag: str) -> tuple[str | None, str]:
+    """What the registry has for ref:tag, with the saved login: (digest, "") or (None, why). Asks over the network."""
     from . import registryclient
     reg = s.registry_for(db, ref)
     user, pw = (reg.user, reg.get_secret() or "") if reg and reg.has_secret else ("", "")
-    return registryclient.resolve(ref, tag, user, pw)
+    return registryclient.look(ref, tag, user, pw)
 
 
 async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, extra: dict[str, str]) -> list[str]:
-    """A webhook is a hint: the pushed tags must exist at the registry before an auto-deploy starts."""
-    from . import registryclient
-    wanted = ([(job["image"], main_tag)] if main_tag and job.get("image") else []) + [
-        (x["ref"], extra[x["var"]]) for x in job.get("extraImages") or [] if x.get("var") and x["var"] in extra]
-    regs = list(db.scalars(select(m.Registry).order_by(m.Registry.ord)))
-    missing = []
-    for ref, tag in wanted:
-        reg = s.registry_for(db, ref, regs)
-        user, pw = (reg.user, reg.get_secret() or "") if reg and reg.has_secret else ("", "")
-        if not await asyncio.to_thread(registryclient.resolve, ref, tag, user, pw):
-            missing.append(f"{ref}:{tag}")
-    return missing
+    """A webhook is a hint: the pushed tags must exist at the registry before an auto-deploy starts. Looked at the way the
+    confirm dialog does (preflight.look), but nobody is there to decide: a registry that can't be asked stops it too."""
+    from . import preflight
+    wanted = ([preflight.Wanted(job["image"], main_tag)] if main_tag and job.get("image") else []) + [
+        preflight.Wanted(x["ref"], extra[x["var"]]) for x in job.get("extraImages") or [] if x.get("var") and x["var"] in extra]
+    await preflight.look(db, wanted)
+    return [f"{w.ref}:{w.tag}" for w in wanted if w.why]
 
 
 def start_run(db: Session, job: dict, groups: list[str], requested_tag: str, trigger: str, requested_by: str | None = None,

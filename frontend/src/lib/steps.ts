@@ -1,0 +1,13 @@
+/** The runner's own step names in plain words. Steps people wrote themselves keep their names. */
+const PLAIN: Record<string, string> = {
+  준비: "배포 준비",
+  "플레이북 가져오기": "배포 방법 가져오기",
+  "서버 연결": "서버에 연결",
+  "파일 올리기": "배포 파일 보내기",
+  ".env 전송": "설정값(.env) 보내기",
+  "레지스트리 로그인": "이미지 저장소에 로그인",
+  "플레이북 실행": "서버에서 배포 실행",
+  마무리: "정리하고 마치기",
+  "배포 후 확인": "잘 떴는지 확인",
+};
+export const stepLabel = (name: string) => PLAIN[name] ?? name;

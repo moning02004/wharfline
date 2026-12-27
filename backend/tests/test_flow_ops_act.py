@@ -162,7 +162,7 @@ def test_3_the_version_must_still_be_in_the_registry(client, ops, job, monkeypat
     from app import registryclient
 
     set_mode("rollback_on_failure", "on")
-    monkeypatch.setattr(registryclient, "resolve", lambda *a: None)
+    monkeypatch.setattr(registryclient, "look", lambda *a: (None, "missing"))
     no = bad(job)
     go(client)
     assert "레지스트리에서 찾지 못했어요" in why(last_action("rollback")) and not after(client, job, no)
@@ -425,6 +425,66 @@ def test_other_failures_are_not_tried_again(client, ops, job, kind):
     no = bad(job, kind=kind)
     go(client, time.time() + 61)
     assert last_action("retry") is None and not after(client, job, no)
+
+
+# ---------- 배포 전 확인 ----------
+
+def due(client, job: dict, action: str) -> tuple[int, float]:
+    """Something for this rule to do: (the job's last run, when to do it)."""
+    now = time.time()
+    if action == "deploy":
+        set_mode("deploy_missed", "on")
+        change("Job", job["id"], hook=True)
+        tick(now)
+        push(f"v2.{time.time_ns()}.0", now + 1)
+        return runs_of(client, job)[-1]["no"], now + 700
+    set_mode("retry_before_change" if action == "retry" else "rollback_on_failure", "on")
+    return bad(job, kind="before_change" if action == "retry" else "change"), now + 61
+
+
+def checked(a) -> dict:
+    return next(c for c in a.snapshot["checks"] if c["label"].startswith("배포 전 확인"))
+
+
+@pytest.mark.parametrize("action", ["retry", "rollback", "deploy"])
+def test_what_the_dialog_calls_blocked_is_not_done(client, ops, job, action):
+    no, when = due(client, job, action)
+    change("Job", job["id"], env="gone.env")  # its .env set was deleted since
+    seen = client.post(f"/api/jobs/{job['id']}/preflight", json={"tag": "v1.0.0"}).json()
+    assert seen["blocked"]
+    go(client, when)
+    a = last_action(action)
+    assert a.state == "skipped" and "gone.env" in a.reason and "작업 편집에서" in a.reason and a.run_no is None
+    assert checked(a)["ok"] is False and not after(client, job, no)
+
+
+@pytest.mark.parametrize("action", ["retry", "rollback", "deploy"])
+def test_a_caution_is_written_down_and_it_goes_on(client, ops, job, monkeypatch, action):
+    from app import preflight
+
+    monkeypatch.setattr(preflight, "disk", lambda *a: preflight.item("disk", "디스크", "warn", "91% 사용"))
+    no, when = due(client, job, action)
+    go(client, when)
+    end = time.time() + 5
+    while time.time() < end and not after(client, job, no):
+        time.sleep(0.05)
+    [r] = after(client, job, no)
+    a = last_action(action)
+    assert r["status"] == "ok" and "91% 사용" in checked(a)["note"] and checked(a)["ok"] is True
+
+
+@pytest.mark.parametrize("why_not,state", [("missing", "skipped"), ("unreachable", "running")])
+def test_a_retry_asks_the_registry_first(client, ops, job, monkeypatch, why_not, state):
+    from app import registryclient
+    from app.ops import act
+
+    no, when = due(client, job, "retry")
+    tick(when)
+    monkeypatch.setattr(registryclient, "look", lambda *a: (None, why_not))
+    client.portal.call(act.run_due, when)
+    a = last_action("retry")
+    assert a.state == state and ("v1.1.0" in a.reason) == (state == "skipped")
+    assert len(after(client, job, no)) == (state == "running")
 
 
 # ---------- missed images ----------

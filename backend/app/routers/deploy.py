@@ -23,10 +23,12 @@ from .. import githooks
 from .. import jobsites
 from .. import models as m
 from .. import playinspect
+from .. import preflight
 from .. import repofiles
 from .. import repodetect
 from .. import runner
 from .. import store as s
+from .. import verify as verifier
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
 from ..ops import act, failure
@@ -379,6 +381,7 @@ class JobIn(BaseModel):
     detectChanges: bool | None = None  # ask before deploying repo files that changed; None: off on create, keep on edit
     links: list[LinkIn] | None = None  # web links of the deployed service. None: none on create, keep the saved ones on edit
     sites: list[SiteIn] | None = None  # 도메인 (app/jobsites.py). None: none on create, keep the saved ones on edit
+    verify: verifier.VerifyIn | None = None  # 배포 후 확인 (app/verify.py). None: off on create, keep it on edit
 
 
 class JobUpdate(JobIn):
@@ -415,7 +418,7 @@ NO_EDIT = "이 작업을 고칠 권한이 없어요."
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지",
+    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "verify": "배포 후 확인",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -949,7 +952,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         inventory=body.inventory, targets=body.targets, env=env_name, hook=body.hook, hook_rule=check_hook_rule(body.hookRule), protected=body.protected,
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None, auto_delay=check_auto_delay(body.autoDelay),
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
-        detect_changes=bool(body.detectChanges) and repo is not None and script is not None,
+        detect_changes=bool(body.detectChanges) and repo is not None and script is not None, verify=verifier.check(body.verify),
     )
     refs = buildrepos.refs_of(ref, extras)
     job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
@@ -1036,6 +1039,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "build": buildrepos.refit(job.build_repos, ref, extra_images) if body.buildRepos is None
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
         "sites": jobsites.active(job.sites) if body.sites is None else check_sites(db, body.sites, job.id),
+        "verify": job.verify if body.verify is None else verifier.check(body.verify),
     }
     new["links"] = with_site_links(new["links"], new["sites"], jobsites.active(job.sites))
     old = {
@@ -1048,7 +1052,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
         "sites": jobsites.active(job.sites),
-        "detect": job.detect_changes,
+        "detect": job.detect_changes, "verify": job.verify,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
     new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
@@ -1069,7 +1073,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.play_vars = play_vars
     job.run_user = new["runUser"]
     job.build_repos = new["build"]
-    job.detect_changes = new["detect"]
+    job.detect_changes, job.verify = new["detect"], new["verify"]
     job.links = new["links"]
     job.sites = jobsites.merge(job.sites, new["sites"])
     share_links(db, job, old["build"])
@@ -1211,9 +1215,6 @@ async def repo_check(job_id: str, body: RepoCheckIn, db: Session = Depends(get_d
 async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # async: the runner schedules a task on the event loop
     job = seen_job(db, job_id, s.current_member(db))
     j = job.to_dict()
-    hosts = [h for h in s.target_hosts(s.inv_of(db, j), body.groups) if not s.host_skip(h)]
-    if not hosts:
-        raise HTTPException(400, "배포할 수 있는 서버가 없어요.")
     tag = body.tag.strip() or "latest"
     if job.image:
         if tag != "latest" and not s.TAG_RE.match(tag):
@@ -1231,6 +1232,7 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
             raise HTTPException(400, f"{var} 태그는 영문, 숫자, . _ - 만 쓸 수 있어요.")
         s.ensure_image(db, extras[var]["ref"], t, pushed="직접 입력")
     db.flush()
+    await preflight.gate(db, job, body.groups, tag, body.extraTags)  # what the dialog calls 막힘 stops here too
     trigger = "되돌리기" if body.rollback else "수동 실행"
     me = s.current_member(db)
     email = me.email if me else None
@@ -1577,6 +1579,10 @@ def pending(db: Session, no: int) -> m.Run:
 
 @router.post("/runs/{no}/approve", dependencies=[Depends(require("approve"))])
 async def approve(no: int, db: Session = Depends(get_db)):  # async: the runner schedules a task on the event loop
+    rec = db.get(m.Run, no)
+    if rec and rec.status == "approval" and (job := db.get(m.Job, rec.job_id)):  # before the row is locked: it asks registries
+        await preflight.gate(db, job, runner.run_groups(db, rec, job.to_dict()), rec.tag, rec.extra_tags, approving=no, code=409)
+        db.expire_all()  # read again under the lock: someone may have decided meanwhile
     rec = pending(db, no)
     job = db.get(m.Job, rec.job_id)
     if not job:

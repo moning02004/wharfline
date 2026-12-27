@@ -38,6 +38,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import agentproto, bundles, registryclient
+from . import verify as verifier
 from . import crypto
 from . import models as m
 from . import playinspect
@@ -124,6 +125,7 @@ class Plan:
     secrets: list[str] = field(default_factory=list)
     trigger: str = ""
     job_id: str = ""
+    verify: dict[str, Any] | None = None  # 배포 후 확인 (app/verify.py): the last step, after a successful deploy
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
     pins: list[dict[str, Any]] = field(default_factory=list)
@@ -160,9 +162,10 @@ def script_steps(job: dict, has_env: bool, has_registry: bool) -> list[str]:
 
 
 def step_names(db: Session, job: dict) -> list[str]:
+    after = [verifier.STEP] if job.get("verify") else []
     if job.get("script") is None:
-        return list(PLAYBOOK_STEPS)
-    return script_steps(job, bool(job.get("env")), bool(_registry_rows(db, job)))
+        return PLAYBOOK_STEPS + after
+    return script_steps(job, bool(job.get("env")), bool(_registry_rows(db, job))) + after
 
 
 def build_plan(db: Session, job: dict, groups: list[str], no: int, tag: str, head: list[Line]) -> Plan:
@@ -251,6 +254,7 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
     plan.job_id = job.get("id") or ""
     row = db.get(m.Job, plan.job_id) if plan.job_id else None
     plan.sites = [dict(x) for x in (row.sites if row else None) or []]
+    plan.verify = job.get("verify")
     plan.registries = [Registry(host=r.host, user=r.user, password=r.get_secret() or "") for r in _registry_rows(db, job)]
     plan.secrets += [r.password for r in plan.registries]
     plan.done_label = f"{job['image'].split('/')[-1]}:{tag}" if job.get("image") else runner.method_label(job)
@@ -884,6 +888,8 @@ async def execute(plan: Plan) -> None:
         else:
             out.end("준비")
             ok = await (_run_playbook(plan, out, tmp) if plan.kind == "playbook" else _run_script(plan, out))
+            if ok and plan.verify:
+                ok = await verifier.run(plan, out)
             status = "ok" if ok else "bad"
     except asyncio.CancelledError:
         status = "cancel"
@@ -1217,7 +1223,7 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
     out.line("", f"잠금 해제: {', '.join(t.name for t in alive)}")
     ok = not failed and not nowhere and not missing
     if ok:
-        out.line("g", f"✔ 배포 성공 · {plan.done_label} · 서버 {len(alive)}대")
+        out.line("g", done_line(plan, len(alive)))
     elif nowhere and not failed:
         out.line("r", "✘ 배포 실패 · 플레이북이 실행되지 않은 서버가 있어요")
     elif not failed:
@@ -1226,6 +1232,12 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
         out.line("r", f"✘ 배포 실패 · 서버 {len(failed)}대에서 ansible-playbook이 실패했어요")
     out.end("마무리", ok)
     return ok
+
+
+def done_line(plan: Plan, servers: int) -> str:
+    if plan.verify:  # not a success yet
+        return f"✔ {plan.done_label} · 서버 {servers}대에 올렸어요. 이제 잘 떴는지 확인해요"
+    return f"✔ 배포 성공 · {plan.done_label} · 서버 {servers}대"
 
 
 # ---------- 도메인 ----------
@@ -1464,7 +1476,7 @@ async def _run_script(plan: Plan, out: Out) -> bool:
         if bad:
             out.line("r", f"✘ 배포 실패 · {('“' + failed_at + '” 단계에서 ') if failed_at else ''}서버 {len(bad)}대 실패")
         else:
-            out.line("g", f"✔ 배포 성공 · {plan.done_label} · 서버 {len(alive)}대")
+            out.line("g", done_line(plan, len(alive)))
         out.end("마무리", not bad)
         return not bad
     finally:

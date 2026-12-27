@@ -8,6 +8,8 @@ import { AgentSettingsModal, AgentState, AgentTokenModal, ConvertHostModal } fro
 import { ServerHealth } from "../components/ServerHealth";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
+import { NextStep } from "../components/NextStep";
+import { Term } from "../components/Term";
 import { Banner, Button, Card, CardHeader, cx, Chip, Dot, ErrorText, Field, Input, KV, Loading, PageHeader, Seg, Select, TableWrap, Textarea } from "../components/ui";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { PROVIDER_NAME } from "../components/BuildBadge";
@@ -61,7 +63,7 @@ export function Registries() {
   if (!data) return <Loading />;
   return (
     <>
-      <PageHeader title="이미지 레지스트리" desc="비공개 이미지를 받을 곳과, 배포에 쓰는 이미지예요.">
+      <PageHeader title={<Term k="registry">이미지 레지스트리</Term>} desc={<>비공개 <Term k="image" />를 받을 곳과, 배포에 쓰는 이미지예요.</>}>
         {can("resources") && (
           <Button variant="primary" icon="plus" onClick={() => openModal((c) => <NewRegistryModal onClose={c} />)}>
             레지스트리 추가
@@ -85,7 +87,7 @@ export function Registries() {
               {!data.registries.length && (
                 <tr>
                   <td colSpan={can("resources") ? 6 : 5} className="text-center text-muted py-6 !whitespace-normal">
-                    등록한 레지스트리가 없어요. 공개 이미지만 쓴다면 그대로 두어도 돼요.
+                    <NextStep title="등록한 레지스트리가 없어요">누구나 받을 수 있는 공개 이미지만 쓴다면 그대로 두어도 돼요. 회사 이미지처럼 로그인이 필요하면 레지스트리 추가를 눌러 주세요.</NextStep>
                   </td>
                 </tr>
               )}
@@ -121,7 +123,7 @@ export function Webhooks() {
   const provider = picked ?? lastSeenProvider(git) ?? "gitea";
   return (
     <>
-      <PageHeader title="웹훅" desc="CI 빌드와 새 이미지 알림을 받아요." />
+      <PageHeader title={<Term k="webhook" />} desc="CI 빌드와 새 이미지 알림을 받아요." />
       <GitCard settings={git} provider={provider} onProvider={setProvider} />
       <StatusCheckCard />
     </>
@@ -570,7 +572,11 @@ export function Repos() {
   return (
     <>
       <PageHeader
-        title="플레이북 레포"
+        title={
+          <>
+            <Term k="playbook" /> <Term k="repo" />
+          </>
+        }
         desc={
           <>
             배포 작업이 쓰는 Ansible 플레이북 저장소예요. 작업을 만들 때 저절로 들어와요.
@@ -612,7 +618,7 @@ export function Repos() {
               {!repos.length && (
                 <tr>
                   <td colSpan={manage ? 5 : 4} className="text-center text-muted py-6 !whitespace-normal">
-                    아직 레포가 없어요. 배포 작업을 만들 때 플레이북의 Git 주소를 넣으면 여기에 생겨요.
+                    <NextStep title="아직 레포가 없어요">여기서 할 일은 없어요. 배포 작업을 만들 때 플레이북의 Git 주소를 넣으면 저절로 생겨요.</NextStep>
                   </td>
                 </tr>
               )}
@@ -896,8 +902,12 @@ export function Inventory() {
   return (
     <>
       <PageHeader
-        title="인벤토리"
-        desc="배포할 서버 묶음이에요."
+        title={<Term k="inventory" />}
+        desc={
+          <>
+            배포할 서버 묶음이에요. 서버마다 <Term k="agent" />가 연결돼 있어야 배포할 수 있어요.
+          </>
+        }
       >
         {manage && (
           <>
@@ -921,6 +931,22 @@ export function Inventory() {
           </Banner>
         );
       })()}
+      {!data.length && (
+        <Card>
+          <NextStep
+            title="아직 서버가 없어요"
+            action={
+              manage && (
+                <Button variant="primary" icon="plus" onClick={() => openModal((c) => <NewInventoryModal onClose={c} />)}>
+                  인벤토리 추가
+                </Button>
+              )
+            }
+          >
+            먼저 서버 묶음을 하나 만들고, 그 안에 서버를 추가해 주세요. 서버에서 명령 한 줄을 실행하면 연결돼요.
+          </NextStep>
+        </Card>
+      )}
       {data.map((inv) => {
         const sharedWith = data.filter((o) => o.id !== inv.id && o.key === inv.key).map((o) => o.name);
         return (
@@ -1115,7 +1141,7 @@ export function Keys() {
 
   return (
     <>
-      <PageHeader title="키 저장소" desc="SSH 키, 액세스 토큰, 서버 비밀번호를 암호화해 저장해요.">
+      <PageHeader title={<Term k="key">키 저장소</Term>} desc="SSH 키, 액세스 토큰, 서버 비밀번호를 암호화해 저장해요.">
         {manage && (
           <Button variant="primary" icon="plus" onClick={() => openModal((c) => <NewKeyModal onClose={c} />)}>
             키 추가

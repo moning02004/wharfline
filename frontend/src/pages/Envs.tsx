@@ -7,6 +7,8 @@ import { useEditEnv } from "../modals/EnvPatchModal";
 import { copyText } from "../modals/ResourceModals";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
+import { NextStep } from "../components/NextStep";
+import { Term } from "../components/Term";
 import { Button, Byline, Card, Chip, Hint, Input, Loading, PageHeader, TableWrap, cx } from "../components/ui";
 
 export default function Envs() {
@@ -24,7 +26,7 @@ export default function Envs() {
 
   return (
     <>
-      <PageHeader title="환경 변수" desc="배포할 때 서버에 넣는 .env 묶음이에요.">
+      <PageHeader title={<Term k="env" />} desc="배포할 때 서버에 넣는 .env 묶음이에요.">
         {manage && (
           <Button variant="primary" icon="upload" onClick={() => openModal((c) => <NewEnvModal onClose={c} />, "full")}>
             .env 추가
@@ -52,7 +54,22 @@ export default function Envs() {
               {sets.length === 0 && (
                 <tr>
                   <td colSpan={6} className="!text-center text-muted py-8">
-                    {needle ? "찾는 세트가 없어요." : "아직 없어요."}
+                    {needle ? (
+                      "찾는 세트가 없어요."
+                    ) : (
+                      <NextStep
+                        title="저장한 환경 변수가 없어요"
+                        action={
+                          manage && (
+                            <Button icon="upload" onClick={() => openModal((c) => <NewEnvModal onClose={c} />, "full")}>
+                              .env 추가
+                            </Button>
+                          )
+                        }
+                      >
+                        서비스에 비밀번호나 접속 주소 같은 설정값이 필요하면 .env를 붙여 넣어 주세요. 필요 없으면 그대로 두어도 배포할 수 있어요.
+                      </NextStep>
+                    )}
                   </td>
                 </tr>
               )}

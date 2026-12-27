@@ -201,6 +201,8 @@ export interface Job {
   rollback: boolean;
   /** 자동 배포 held back by a rule (app/ops/hold.py); `hook` stays what the person chose. */
   hookHold?: { paused?: { reason: string; at: number }; blocked?: string[] } | null;
+  /** 배포 후 확인; null: off. */
+  verify?: JobVerify | null;
   last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null };
   inventoryHostCount: number;
   targetLabel: string;
@@ -226,6 +228,54 @@ export interface Job {
   compose: boolean;
   /** Compose apps from a repo: the file inside it; null when the file was pasted. */
   composePath: string | null;
+}
+
+export type JobVerify = { kind: "http"; url: string; status: number; timeout: number } | { kind: "health"; timeout: number };
+
+/** 배포 전 확인 (POST /jobs/{id}/preflight): what a deploy would change and whether it can work. */
+export interface PreflightCheck {
+  key: string;
+  label: string;
+  state: "pass" | "warn" | "block";
+  reason: string;
+  /** What to do about it; "" when it passes. */
+  todo: string;
+}
+export interface Preflight {
+  changes: {
+    versions: { name: string; var: string; from: string | null; to: string }[];
+    servers: string[];
+    inventory: string;
+    env: { state: "none" | "same" | "changed" | "unknown"; text: string; names: string[] };
+    also: string[];
+    approval: { needed: boolean; protected: boolean; text: string };
+    verify: JobVerify | null;
+  };
+  checks: PreflightCheck[];
+  blocked: boolean;
+}
+
+/** 서비스 (GET /services): the jobs that deploy the same thing, one per environment. */
+export interface ServiceEnv {
+  jobId: string;
+  job: string;
+  env: string;
+  label: string;
+  versions: { name: string; tag: string | null }[];
+  status: Status;
+  at: number | null;
+  time: string;
+  protected: boolean;
+}
+export type Promotion = { from: string; to: string; fromEnv: string; toEnv: string; why: string } & (
+  | { ok: true; label: string; tag: string; extraTags: Record<string, string>; checkedAt: number | null }
+  | { ok: false }
+);
+export interface Service {
+  name: string;
+  image: string | null;
+  envs: ServiceEnv[];
+  promotions: Promotion[];
 }
 
 export type GitProvider = "gitea" | "github" | "gitlab";

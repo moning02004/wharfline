@@ -4,6 +4,8 @@ import { ApiError, api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { useRollbackRule } from "../lib/ops";
 import type { Build, Job, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
+import { PreflightPanel, usePreflight } from "../components/Preflight";
+import { stepLabel } from "../lib/steps";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { Icon } from "../components/Icon";
 import { EnvLink } from "./EnvModals";
@@ -48,6 +50,14 @@ export function shortImage(job: Job, tag = job.tagNow): string | null {
   return job.image ? `${job.image.split("/").pop()}:${tag}` : null;
 }
 
+/** `promote`: a version checked in one environment goes on to the next (pages/Services). */
+export interface RunOptions {
+  tag?: string;
+  rollback?: boolean;
+  extraTags?: Record<string, string>;
+  promote?: { label: string; from: string; to: string };
+}
+
 export function useRun() {
   const app = useApp();
 
@@ -57,7 +67,7 @@ export function useRun() {
   );
 
   const confirm = useCallback(
-    (job: Job, opt: { tag?: string; rollback?: boolean } = {}) =>
+    (job: Job, opt: RunOptions = {}) =>
       app.openModal(
         (close) => (
           <ConfirmRun
@@ -163,7 +173,7 @@ function ConfirmRun({
   onRequested,
 }: {
   job: Job;
-  opt: { tag?: string; rollback?: boolean };
+  opt: RunOptions;
   onClose: () => void;
   onStarted: (no: number) => void;
   onRequested: () => void;
@@ -179,7 +189,7 @@ function ConfirmRun({
   // Extra watched images: each keeps the version running now unless picked here.
   const extras = job.extraImages ?? [];
   const [extraTags, setExtraTags] = useState<Record<string, string>>(() =>
-    Object.fromEntries(extras.filter((x) => x.var).map((x) => [x.var, x.tagNow && x.tagNow !== "-" ? x.tagNow : x.defaultTag])),
+    ({ ...Object.fromEntries(extras.filter((x) => x.var).map((x) => [x.var, x.tagNow && x.tagNow !== "-" ? x.tagNow : x.defaultTag])), ...opt.extraTags }),
   );
   // Extra images whose tag is typed ("직접 입력…") instead of picked.
   const [customExtra, setCustomExtra] = useState<Record<string, boolean>>({});
@@ -235,6 +245,10 @@ function ConfirmRun({
   const repoCheck = repo?.key === repoKey ? repo.check : undefined;
   const mustLook = !!repoCheck?.detect && repoCheck.changes.length > 0;
   const repoOk = !fromRepo || (!!repoCheck && (!mustLook || seenRepo === repoCheck.digest));
+
+  // What it changes and whether it can work. The server looks again when the deploy starts, so this only decides the button.
+  const look = usePreflight(job.id, { tag: tag || "latest", groups: sel, extraTags }, tagOk && extraOk && (!hasImage || !!tag));
+  const blocked = !!look.data?.blocked;
 
   const go = async (useTag = tag, useExtra = extraTags) => {
     setBusy(true);
@@ -317,6 +331,8 @@ function ConfirmRun({
       ? "승인 요청"
       : !ready.length
         ? "배포할 서버가 없어요"
+        : blocked
+          ? "지금은 배포할 수 없어요"
         : changes === 1 && hasImage && resolved !== mainNow
           ? `${resolved} 배포 · ${ready.length}대`
           : changes > 1
@@ -326,7 +342,7 @@ function ConfirmRun({
   return (
     <>
       <ModalHead
-        title={opt.rollback ? `${job.name} 되돌리기` : `${job.name} 배포`}
+        title={opt.rollback ? `${job.name} 되돌리기` : opt.promote ? `${opt.promote.to}에 ${opt.promote.label} 올리기` : `${job.name} 배포`}
         sub={
           <span className="flex items-center gap-2 flex-wrap">
             {job.protected ? (
@@ -516,6 +532,10 @@ function ConfirmRun({
             onRetry={loadRepo}
           />
         )}
+        <PreflightPanel data={look.data} error={look.error} rollback={opt.rollback} onRetry={look.reload} />
+        <details className="group">
+        <summary className="cursor-pointer text-[12.5px] font-medium text-muted hover:text-fg select-none">서버와 배포 방법 자세히 보기</summary>
+        <div className="flex flex-col gap-5 pt-3">
         <section className="flex flex-col gap-2">
           <h4 className="m-0 text-[12px] font-semibold text-muted">
             배포 대상 <span className="font-medium">· {job.inventory} · {ready.length}대</span>
@@ -588,13 +608,15 @@ function ConfirmRun({
             ]}
           />
         </div>
+        </div>
+        </details>
       </ModalBody>
       <ModalFoot>
         <Button onClick={onClose}>취소</Button>
         <Button
           variant="primary"
           icon={needsApproval ? "lock" : "play"}
-          disabled={!ready.length || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk}
+          disabled={!ready.length || blocked || busy || waitForBuild || !tagOk || (hasImage && !tag) || !extraOk || !repoOk}
           onClick={() => go()}
           autoFocus
         >
@@ -1043,7 +1065,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                   {st === "ok" && <Icon name="check" className="size-2.5" strokeWidth={3} />}
                   {st === "bad" && <Icon name="x" className="size-2.5" strokeWidth={3} />}
                 </span>
-                {name}
+                <span title={name}>{stepLabel(name)}</span>
                 <span className="ml-auto text-[11.5px] text-faint tabular-nums font-normal max-md:hidden">{steps[i]?.d}</span>
               </div>
             );
