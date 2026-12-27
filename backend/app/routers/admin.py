@@ -234,9 +234,9 @@ def import_members(body: ImportIn, db: Session = Depends(get_db)):
 # ---------- groups: which menus and builds their members see ----------
 
 @router.get("/access")
-def get_access(who: m.Member | None = Depends(viewer)):
+def get_access(db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
     """Menus the viewer sees (null = all). Follows X-View-As while an Owner previews another member."""
-    return {"menus": s.visible_menus(who), "role": who.role if who else None}
+    return {"menus": s.visible_menus(who), "role": who.role if who else None, "mcp": bool(s.get_setting(db, "ai").get("mcp"))}
 
 
 @router.get("/groups")

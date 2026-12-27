@@ -53,6 +53,8 @@ class RequestAuth:
     ip: str = ""
     agent: str = ""
     touched: bool = False
+    member_email: str | None = None  # an API token (app/ai/tokens.py) acts as this member instead of a session
+    ai: str = ""  # "AI(…)" while an AI acts: the name on records, and 운영 보호 always needs a person's approval
 
 
 request_auth: ContextVar[RequestAuth | None] = ContextVar("wharfline_request_auth", default=None)
@@ -237,7 +239,7 @@ def describe_agent(ua: str) -> str:
 # ---------- middleware ----------
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-CSRF_EXEMPT = ("/api/hooks/", "/api/agent/")  # Git hosts (webhook secret) and agents (one-time token, then signed requests)
+CSRF_EXEMPT = ("/api/hooks/", "/api/agent/", "/api/mcp")  # Git hosts (webhook secret), agents (one-time token, then signed requests), AI tools (API token, never the cookie)
 
 
 class AuthMiddleware:

@@ -789,3 +789,39 @@ class OpsAction(Base):
         return {"id": self.id, "eventId": self.event_id, "rule": self.rule_key, "action": self.action, "state": self.state,
                 "reason": self.reason, "checks": (self.snapshot or {}).get("checks") or [], "jobId": self.job_id, "runNo": self.run_no,
                 "expiresAt": self.expires_at, "createdAt": self.created_at, "finishedAt": self.finished_at}
+
+
+class AiAnswer(Base):
+    """What an AI said about a failed run (app/ai/explain.py), kept so it is asked once. Secrets are hidden before it is asked."""
+
+    __tablename__ = "ai_answers"
+    run_no: Mapped[int] = mapped_column(ForeignKey("runs.no", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    answer: Mapped[dict[str, Any]] = mapped_column(JSONB)  # {what, why, steps, sure}
+    model: Mapped[str] = mapped_column(String(64))
+    demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[float] = mapped_column(Float)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**self.answer, "model": self.model, "demo": self.demo, "at": self.created_at}
+
+
+class ApiToken(Base):
+    """Lets an outside agent use Wharfline as one member (app/ai/tokens.py). Only the SHA-256 is kept."""
+
+    __tablename__ = "api_tokens"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(40))
+    member_email: Mapped[str] = mapped_column(ForeignKey("members.email", ondelete="CASCADE", onupdate="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    hint: Mapped[str] = mapped_column(String(8))  # its last characters, to tell tokens apart
+    scope: Mapped[str] = mapped_column(String(8))  # read | run
+    created_at: Mapped[float] = mapped_column(Float)
+    expires_at: Mapped[float] = mapped_column(Float)
+    last_used_at: Mapped[float | None] = mapped_column(Float)
+    revoked_at: Mapped[float | None] = mapped_column(Float)
+    member: Mapped[Member] = relationship()
+
+    def to_dict(self) -> dict[str, Any]:
+        state = "revoked" if self.revoked_at else "expired" if self.expires_at <= time.time() else "ok"
+        return {"id": self.id, "name": self.name, "member": self.member.name, "memberEmail": self.member_email, "hint": self.hint, "scope": self.scope, "state": state,
+                "createdAt": self.created_at, "expiresAt": self.expires_at, "lastUsedAt": self.last_used_at}

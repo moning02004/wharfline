@@ -305,6 +305,17 @@ Wharfline이 15초마다 문제를 찾아 알리고, 켜 둔 규칙이 있으면
 - **급히 멈추려면**: 화면의 **모두 멈추기**, 또는 `WHARFLINE_OPS_ACTIONS=0`으로 다시 띄워요. 어느 쪽이든 알리기는 계속해요. `WHARFLINE_OPS_LOOP=0`은 찾기와 알리기까지 모두 꺼요.
 - **Wharfline이 멈추면 알림도 멈춰요.** 바깥의 가동 확인 도구로 `GET /api/healthz/ops`를 지켜보세요. 1분 넘게 돌지 않으면 503이에요.
 
+## AI
+
+실패한 실행을 열면 맨 위에 **무슨 일이 있었나 / 왜 그런가 / 지금 할 수 있는 것**이 보여요. 정해진 규칙으로 바로 만들어서 AI 없이도 나와요.
+
+- **AI 설명과 도우미** (관리 → AI, Owner): Anthropic API 키를 넣고 켜면 실패한 실행에서 **AI에게 자세히 묻기**를, 어느 화면에서나 오른쪽 아래 **도우미**를 쓸 수 있어요. 도우미는 찾아보기만 하고, 배포나 되돌리기는 카드에서 확인을 눌러야 시작해요. 서버에서 `api.anthropic.com`(443)으로 나갈 수 있어야 해요. 기본 모델 Claude Opus 5.6은 Anthropic의 30일 데이터 보관이 필요해요.
+- **외부 AI 연결** (관리 → AI, Owner가 허용): 멤버마다 API 토큰을 만들어 Claude Code 같은 도구를 `/api/mcp`(MCP, Streamable HTTP)에 연결해요. 토큰은 만든 사람의 역할을 넘지 못하고, SHA-256만 저장해요.
+- **운영 보호 작업은 AI가 부탁하면 항상 승인을 거쳐요.** Owner가 부탁해도, Owner의 토큰이어도 같아요.
+- 밖으로 나가는 글은 저장된 환경 변수 값, 토큰, 키와 비밀값처럼 생긴 글자를 `••••`로 가려요 (`app/ai/scrub.py`). 로그에 직접 찍은, 이름도 모양도 비밀 같지 않은 값은 알아보지 못할 수 있어요.
+- 한 일은 활동 기록에 `AI(토큰 이름)`이나 `AI 도우미(이름)`으로 남아요.
+- `WHARFLINE_AI_DEMO=1`은 로컬 데모용이에요. 키가 없을 때 만든 답을 "예시 응답" 표시와 함께 보여 줘요. 운영에서는 켜지 마세요.
+
 ## 보안 운영
 
 - **에이전트와 Wharfline은 서로를 확인해요** (`backend/app/agentproto.py`): 에이전트의 모든 요청은 에이전트 키(Ed25519)로 서명하고, 시각(±2분)과 일회용 nonce로 재전송을 막아요. Wharfline은 공개 키만 저장해요. Wharfline이 보내는 작업은 에이전트 키(X25519)로 봉인하고 Wharfline 키로 서명해요. 에이전트는 등록할 때 받은 Wharfline 공개 키로 확인해요.
@@ -371,6 +382,7 @@ cd frontend && npm install && npm run dev     # http://localhost:5173 (/api는 :
 | `clusters` | 쿠버네티스 클러스터 (접속 정보는 암호문으로, 마지막으로 본 상태) |
 | `jobs`, `runs` | 배포 작업, 실행 기록 (끝난 실행의 로그 포함). 실행 번호는 `run_no_seq` 시퀀스 |
 | `ops_events`, `ops_actions`, `ops_rules` | 자동 대응: 찾은 문제, 규칙이 한 일, 바꾼 규칙 |
+| `ai_answers`, `api_tokens` | AI: 실패한 실행에 대한 답, 외부 AI 연결용 토큰(해시만) |
 | `builds` | Gitea Actions 빌드 기록 (레포, 실행 번호, 상태, 현재 단계, 푸시한 태그) |
 | `activity`, `logins` | 활동 기록, 로그인 이력 |
 | `members`, `groups`, `member_groups` | 멤버(비밀번호 해시, 암호화된 TOTP 비밀값, 복구 코드 해시), 그룹 |

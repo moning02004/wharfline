@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { ROUTES, useApp } from "../lib/app";
 import type { Job, Session } from "../lib/types";
+import { Assistant } from "./Assistant";
 import { Icon } from "./Icon";
 import { QuickNav } from "./QuickNav";
 import { Button, Loading, cx } from "./ui";
@@ -182,6 +183,7 @@ export function Layout({ children }: { children: ReactNode }) {
           {canSee(route.id) ? children : accessReady ? <Denied label={route.label} /> : <Loading />}
         </main>
       </div>
+      <Assistant />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, shortImage, useRun } from "../modals/RunModals";
 import { BuildBadge, DEPLOY_STAGE, buildNo, buildState, elapsed } from "../components/BuildBadge";
+import { openAssistant } from "../components/Assistant";
 import { Icon, type IconName } from "../components/Icon";
 import { ModalBody, ModalHead } from "../components/Modal";
 import { EnvLink } from "../modals/EnvModals";
@@ -423,7 +424,7 @@ export function Jobs() {
       <PageHeader title="배포 작업" desc="무엇을, 어디에, 어떻게 배포할지 묶은 단위예요.">
         {can("job_create") && (
           <>
-            <Button variant="ghost" icon="wand" onClick={() => nav("/jobs/new?guide=1")}>
+            <Button variant="ghost" icon="wand" onClick={() => openAssistant() || nav("/jobs/new?guide=1")}>
               배포를 도와드릴까요?
             </Button>
             <Button variant="primary" icon="plus" onClick={() => openModal((c) => <AddJobModal onClose={c} />)}>
