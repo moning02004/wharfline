@@ -17,8 +17,9 @@ COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /agent
 COPY requirements.txt .
 RUN pip install -r requirements.txt
-COPY ansible-collections.yml .
-RUN ansible-galaxy collection install -r ansible-collections.yml -p /usr/share/ansible/collections \
+# From Ansible Galaxy, or from GitHub when it is down.
+COPY ansible-collections.yml install_collections.py ./
+RUN python install_collections.py ansible-collections.yml /usr/share/ansible/collections \
     && rm -rf /root/.ansible
 COPY wharfline_agent.py .
 

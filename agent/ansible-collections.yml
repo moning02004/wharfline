@@ -1,5 +1,6 @@
 # Ansible collections baked into the agent image (copy of backend/ansible-collections.yml) (see Dockerfile). ansible-core has none of its own.
 # Add one here when a playbook needs it; keep versions pinned and compatible with requirements.txt's ansible-core.
+# List what they depend on too, and give every version its commit in install_collections.py.
 collections:
   - name: ansible.posix          # authorized_key, sysctl, mount, firewalld, synchronize, …
     version: "1.6.2"
@@ -7,3 +8,5 @@ collections:
     version: "9.5.4"
   - name: community.docker       # docker_container, docker_compose_v2, docker_image, …
     version: "3.13.6"
+  - name: community.library_inventory_filtering_v1  # community.docker needs it
+    version: "1.1.5"
