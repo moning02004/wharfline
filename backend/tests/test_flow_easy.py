@@ -110,6 +110,28 @@ def test_only_those_who_may_run_and_see_the_job_look_ahead(client, login):
 
 # ---------- servers and disks ----------
 
+def test_a_version_that_failed_in_staging_warns_in_production(client, login):
+    staging = _job(client, "easy-bad · staging", image="ghcr.io/acme/easy-bad")
+    prod = _job(client, "easy-bad · production", image="ghcr.io/acme/easy-bad")
+    _deploy(client, staging, "v1.0.0")
+    no = _deploy(client, staging, "v1.1.0")["no"]
+
+    def failed(kind: str | None) -> dict:
+        with SessionLocal() as db:
+            run = db.get(m.Run, no)
+            run.status, run.failure = ("bad", {"kind": kind, "step": "x", "hosts": []}) if kind else ("ok", None)
+            db.commit()
+        return _look(client, prod, tag="v1.1.0")
+
+    seen = failed("change")
+    assert seen["by"]["failed"]["state"] == "warn" and "staging" in seen["by"]["failed"]["reason"] and not seen["blocked"]
+    assert "failed" not in _look(client, prod, tag="v1.0.0")["by"]
+    assert "failed" not in failed("before_change")["by"]  # not the version's fault
+    failed("change")
+    assert _deploy(client, staging, "v1.1.0")["status"] == "ok"  # it worked the next time
+    assert "failed" not in _look(client, prod, tag="v1.1.0")["by"]
+
+
 def _host(n: int, seen: float | None = 0.0, **info) -> m.Host:
     now = time.time()
     return m.Host(id=8800 + n, name=f"web-{n}", ip="10.0.0.1", port=22, ssh_user="deploy", grp="web", host_key="ok", status="on",

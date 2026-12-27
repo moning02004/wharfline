@@ -7,7 +7,7 @@ import { Button, Card, Chip, Loading, PageHeader, cx } from "../components/ui";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { since, stamp } from "../lib/time";
-import type { Job, Promotion, Service, ServiceEnv } from "../lib/types";
+import type { Job, Promotion, Service, ServiceEnv, Status } from "../lib/types";
 import { useRun } from "../modals/RunModals";
 import { DeployState } from "./Jobs";
 
@@ -125,6 +125,9 @@ function ServiceRow({ s }: { s: Service }) {
   );
 }
 
+/** A deploy already on its way there: taking a version on now would only ask twice. */
+const ON_ITS_WAY: Partial<Record<Status, string>> = { approval: "배포가 승인을 기다리고 있어요", queued: "배포가 차례를 기다리고 있어요", run: "배포하고 있어요" };
+
 /** Between two environments: the button, or why there is nothing to take on. */
 function Between({ up, env }: { up?: Promotion; env: ServiceEnv }) {
   const { can, toast } = useApp();
@@ -141,7 +144,11 @@ function Between({ up, env }: { up?: Promotion; env: ServiceEnv }) {
   return (
     <div className="lg:w-[210px] flex-none flex flex-col items-center justify-center gap-1.5 text-center">
       <Icon name="arrow" className="size-4 text-faint max-lg:rotate-90" />
-      {up?.ok ? (
+      {up?.ok && ON_ITS_WAY[env.status] ? (
+        <span className="text-[12px] text-muted break-keep">
+          {env.label} {ON_ITS_WAY[env.status]}
+        </span>
+      ) : up?.ok ? (
         <>
           <span className="text-[12px] text-muted break-keep">
             {up.fromEnv}에서 확인한 <b className="font-mono font-semibold text-fg">{up.label}</b>

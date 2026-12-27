@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import executor, registryclient, runner
+from . import executor, registryclient, runner, services
 from . import models as m
 from . import store as s
 from .agenthub import HUB
@@ -175,12 +175,31 @@ def went_back(job: m.Job, wanted: list[Wanted]) -> dict[str, Any] | None:
     return item("failed", "전에 문제가 있던 버전인가요", "warn", f"{', '.join(f'{short(w.ref)}:{w.tag}' for w in bad)}은(는) 배포에 실패해서 되돌린 버전이에요", "문제를 고친 새 버전인지 확인해 주세요.")
 
 
+def failed_before(db: Session, job: m.Job, wanted: list[Wanted]) -> dict[str, Any] | None:
+    """The main image's version changed servers and failed the last time it went out, here or in another environment.
+    Failures that aren't the version's (no connection, a full disk before it began) don't count."""
+    main = next((w for w in wanted if not w.var), None)
+    if main is None or not job.image:
+        return None
+    rows = db.execute(select(m.Run.status, m.Run.failure, m.Job).join(m.Job, m.Job.id == m.Run.job_id)
+                      .where(m.Job.image == job.image, m.Run.tag == main.tag, m.Run.status.in_(("ok", "bad"))).order_by(m.Run.no.desc()).limit(50))
+    last: dict[str, tuple[str, str]] = {}
+    for status, failure, j in rows:
+        if j.id in last or (status == "bad" and (failure or {}).get("kind") not in ("change", "partial")):
+            continue
+        last[j.id] = (status, "이 작업" if j.id == job.id else services.env_of(j)[1])
+    where = sorted({place for status, place in last.values() if status == "bad"})
+    if not where:
+        return None
+    return item("failed", "전에 문제가 있던 버전인가요", "warn", f"{main.tag} 버전은 {', '.join(where)}에서 배포에 실패했어요", "실패한 까닭을 확인했거나 고친 뒤에 배포해 주세요.")
+
+
 async def checks(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[str, str] | None = None, approving: int | None = None) -> list[dict[str, Any]]:
     now = time.time()
     wanted = versions(db, job.to_dict(), tag, extra)
     inv, hosts = targets(db, job, groups)
     await look(db, wanted)
-    found = [images(job, wanted), servers(job, inv, hosts, now), disk(hosts, now), others(db, job, approving), settings(db, job), went_back(job, wanted)]
+    found = [images(job, wanted), servers(job, inv, hosts, now), disk(hosts, now), others(db, job, approving), settings(db, job), went_back(job, wanted) or failed_before(db, job, wanted)]
     return [x for x in found if x]
 
 
