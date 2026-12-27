@@ -775,7 +775,7 @@ class OpsAdvice(Base):
     model: Mapped[str] = mapped_column(String(64), default="", server_default=text("''"))
     demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     job_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))  # who may read it: someone who sees all of these
-    tell: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # the failed run's own message waits for it
+    tell: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # a second message with the answer is still to be sent
     created_at: Mapped[float] = mapped_column(Float)
     asked_at: Mapped[float | None] = mapped_column(Float, index=True)  # None: the AI wasn't asked
 

@@ -1,7 +1,8 @@
 """The AI service, behind one thin interface, and its settings (관리 › AI).
 
   ai          {on, provider, model, mcp: outside agents may connect (routers/mcp.py),
-               events: look at every problem 자동 대응 notices (app/ai/advice.py), eventsSince, perHour}
+               events: look at every problem 자동 대응 notices (app/ai/advice.py), eventsSince, perHour,
+               eventsNotify: send the answer as a second message}
   ai_secret   the API key, envelope-encrypted; it never leaves the server again
 
 No key, or switched off: `current()` is None and everything works from rules alone. WHARFLINE_AI_DEMO=1 (a local demo
@@ -40,7 +41,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TIMEOUT = 90.0
 MAX_TOKENS = 8000
 MAX_TURNS = 8
-ADVICE_TIMEOUT = 40.0  # a message is waiting for it
+ADVICE_TIMEOUT = 40.0
 PER_HOUR, PER_HOUR_MAX = 20, 200  # questions about events (app/ai/advice.py)
 
 
@@ -83,7 +84,7 @@ class Provider(Protocol):
 def config(db: Session) -> dict[str, Any]:
     v = s.get_setting(db, SETTING)
     return {"on": bool(v.get("on")), "provider": v.get("provider") or "anthropic", "model": v.get("model") or DEFAULT_MODEL, "mcp": bool(v.get("mcp")),
-            "events": bool(v.get("events")), "eventsSince": float(v.get("eventsSince") or 0), "perHour": int(v.get("perHour") or PER_HOUR)}
+            "events": bool(v.get("events")), "eventsNotify": bool(v.get("eventsNotify")), "eventsSince": float(v.get("eventsSince") or 0), "perHour": int(v.get("perHour") or PER_HOUR)}
 
 
 def secret_envelope(db: Session) -> crypto.Envelope | None:

@@ -49,6 +49,7 @@ class SettingsIn(BaseModel):
     model: str = DEFAULT_MODEL
     mcp: bool = False
     events: bool | None = None  # None keeps what is set
+    eventsNotify: bool | None = None
     perHour: int | None = Field(None, ge=1, le=PER_HOUR_MAX)
     key: str | None = Field(None, max_length=400)  # None keeps the saved one, "" takes it away
 
@@ -83,7 +84,7 @@ def save_settings(body: SettingsIn, db: Session = Depends(get_db)):
     events = before["events"] if body.events is None else body.events
     if events and not before["events"]:
         s.set_setting(db, provider.SETTING, eventsSince=time.time())  # older problems are left alone
-    s.set_setting(db, provider.SETTING, events=events, perHour=body.perHour or before["perHour"])
+    s.set_setting(db, provider.SETTING, events=events, eventsNotify=before["eventsNotify"] if body.eventsNotify is None else body.eventsNotify, perHour=body.perHour or before["perHour"])
     what = [f"AI {'켬' if body.on else '끔'}", model, f"외부 AI 연결 {'켬' if body.mcp else '끔'}", f"문제 분석 {'켬' if events else '끔'}"] + (["API 키 변경" if key else "API 키 지움"] if key is not None else [])
     s.log_act(db, "AI 설정", " · ".join(what), "warn" if key is not None else "ok")
     db.commit()

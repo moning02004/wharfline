@@ -4,7 +4,7 @@ import { useApi, useApp } from "../lib/app";
 import { since, stamp } from "../lib/time";
 import { DemoChip } from "../components/FailureCard";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Banner, Button, Card, CardHeader, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Seg, Select, Switch, TableWrap } from "../components/ui";
+import { Banner, Button, Card, CardHeader, Check, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Seg, Select, Switch, TableWrap } from "../components/ui";
 
 interface AiSettings {
   on: boolean;
@@ -12,6 +12,7 @@ interface AiSettings {
   model: string;
   mcp: boolean;
   events: boolean;
+  eventsNotify: boolean;
   perHour: number;
   hasKey: boolean;
   demo: boolean;
@@ -168,9 +169,17 @@ function Settings() {
         </CardHeader>
         <div className="p-5 flex flex-col gap-4">
           {!data.on && <Banner icon="info" title="위의 AI 설명과 도우미를 먼저 켜 주세요" />}
+          {data.events && (
+            <Check
+              checked={data.eventsNotify}
+              onChange={(eventsNotify) => !busy && save({ eventsNotify }, eventsNotify ? "AI 요약을 알림으로도 보내요" : "AI 요약은 화면에만 보여요")}
+              title="AI 요약을 알림으로 한 번 더 보내기"
+              desc="문제 알림은 바로 가고, 요약이 준비되면 한 줄을 이어서 보내요. 끄면 화면에만 보여요."
+            />
+          )}
           <PerHour key={data.perHour} value={data.perHour} busy={busy} onSave={(perHour) => save({ perHour }, "한도를 저장했어요")} />
           <Hint className="max-w-[72ch]">
-            관련 실행 로그, 최근 배포, 서버 상태를 비밀값을 가린 뒤 보내요. 답은 알림과 대시보드에도 한 줄로 들어가고, 알림은 답을 기다리느라 길면 1분쯤 늦을 수 있어요. AI는 제안만 하고 배포나 되돌리기는 하지 않아요.
+            관련 실행 로그, 최근 배포, 서버 상태를 비밀값을 가린 뒤 보내요. 답은 대시보드와 문제 상세에 보여요. 문제 알림은 AI를 기다리지 않고 바로 가요. AI는 제안만 하고 배포나 되돌리기는 하지 않아요.
           </Hint>
         </div>
       </Card>

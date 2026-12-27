@@ -3,8 +3,7 @@ next. It only writes; whatever is done still goes through the rules and a person
 
   start     in the loop, after the rules decided: every newly opened event gets one row (ops_advice), once, ever
   _work     in a thread of its own: asks, keeps the answer, wakes the loop
-  waits     its first message is held back for this long at most, so the answer can be in it
-  send_held a failed deploy's own message, which waits the same way
+  follow_up a second message with the answer, only when that is chosen; the first one goes out at once, whatever the AI does
 
 Costs are bounded: a switch of its own (off at first), one question per event, the same problem coming back within an
 hour reuses its answer, and at most `perHour` questions an hour, counted in the database. Beyond that, or when the AI
@@ -26,13 +25,12 @@ from .. import models as m
 from .. import notify
 from .. import store as s
 from ..db import SessionLocal
-from ..ops import act, loop, report
+from ..ops import act, actions, loop, report
 from . import explain, provider, scrub
 
 log = logging.getLogger("wharfline.ai")
 
 HOUR = 3600.0
-WAIT = 45.0  # how long a message waits for the AI
 LOST = 180.0  # asked this long ago without an answer: Wharfline was restarted in between
 FRESH = HOUR  # an event opened longer ago is no news
 LOG_LINES, LOG_CHARS = 120, 12000
@@ -65,8 +63,8 @@ def switched_on(db: Session) -> bool:
     return provider.config(db)["events"] and provider.current(db) is not None
 
 
-def _add(db: Session, event_id: int, now: float, tell: bool = False) -> None:
-    db.execute(insert(m.OpsAdvice).values(event_id=event_id, state="new", created_at=now, tell=tell).on_conflict_do_nothing(index_elements=["event_id"]))
+def _add(db: Session, event_id: int, now: float) -> None:
+    db.execute(insert(m.OpsAdvice).values(event_id=event_id, state="new", created_at=now).on_conflict_do_nothing(index_elements=["event_id"]))
 
 
 def start(db: Session, now: float) -> None:
@@ -85,7 +83,7 @@ def start(db: Session, now: float) -> None:
         if not on:
             a.state = "failed"
         elif before := _same(db, e, now):
-            a.state, a.answer, a.model, a.demo, a.job_ids = "done", before.answer, before.model, before.demo, before.job_ids
+            a.state, a.answer, a.model, a.demo, a.job_ids, a.tell = "done", before.answer, before.model, before.demo, before.job_ids, cfg["eventsNotify"]
         elif asked >= cfg["perHour"]:
             a.state = "limit"
         else:
@@ -117,7 +115,7 @@ def _work(event_id: int) -> None:
                 except provider.AiError as err:
                     log.warning("no advice on event %s: %s", event_id, err)
             values = {"state": "done", "answer": {**said, "summary": line(said["summary"], 400), "next": line(said["next"], 250)}, "model": ai.model, "demo": ai.demo,
-                      "job_ids": jobs} if said else {"state": "failed"}
+                      "job_ids": jobs, "tell": provider.config(db)["eventsNotify"]} if said else {"state": "failed"}
             db.execute(update(m.OpsAdvice).where(m.OpsAdvice.event_id == event_id, m.OpsAdvice.state == "asking").values(**values))
             db.commit()
     except Exception:  # noqa: BLE001 - `start` gives it up later
@@ -193,53 +191,36 @@ def used(x: dict[str, Any]) -> int:
     return int(100 - x["free"] * 100 / x["total"])
 
 
-# ---------- messages ----------
+# ---------- a second message ----------
 
-def waits(now: float) -> Any:
-    """SQL: this ops_actions row's event is still being looked at, and its message can wait a little more."""
-    return select(m.OpsAdvice.event_id).where(m.OpsAdvice.event_id == m.OpsAction.event_id, m.OpsAdvice.state.in_(PENDING), m.OpsAdvice.created_at > now - WAIT).exists()
-
-
-def line(text: str, limit: int = 300) -> str:
+def line(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def told(db: Session, e: m.OpsEvent) -> str:
-    """The one line a message gets; "" when no AI was meant to look at it."""
-    a = db.get(m.OpsAdvice, e.id)
-    if a is None:
-        return ""
-    if a.state == "done":
-        return line(f"{'AI(예시 응답)' if a.demo else 'AI'}: {a.answer['summary']} 권하는 일: {a.answer['next']}", 500)
-    card = explain.event_card(db, e, None, scrub.for_db(db))
-    return line(f"{card['why']} {card['fix']}") if card else ""
-
-
-def hold(db: Session, no: int) -> bool:
-    """A deploy just failed. True: its message goes out from the loop, with the AI's line in it. Commits."""
-    try:
-        if not loop.enabled() or not loop.LOOP.health()["ok"] or not switched_on(db):
-            return False
-        eid = db.scalar(select(m.OpsEvent.id).where(m.OpsEvent.run_no == no, m.OpsEvent.kind == "deploy.failed", m.OpsEvent.state == "open").limit(1))
-        if eid is None or db.get(m.OpsAdvice, eid):
-            return False
-        _add(db, eid, time.time(), tell=True)
-        db.commit()
-        return True
-    except Exception:  # noqa: BLE001 - then it is told right away, as ever
-        log.exception("could not hold the message of run #%s", no)
-        db.rollback()
-        return False
-
-
-def send_held(db: Session, now: float) -> None:
-    for a, e in db.execute(select(m.OpsAdvice, m.OpsEvent).join(m.OpsEvent).where(
-            m.OpsAdvice.tell.is_(True), m.OpsAdvice.state.not_in(PENDING) | (m.OpsAdvice.created_at <= now - WAIT))).all():
-        text = told(db, e)
+def follow_up(db: Session, now: float) -> None:
+    """Send what the AI said after the message about the problem, when that is wanted. The first message never waits for
+    this; without one (switched off, muted, nobody to tell) there is no second one either."""
+    for a, e in db.execute(select(m.OpsAdvice, m.OpsEvent).join(m.OpsEvent).where(m.OpsAdvice.tell.is_(True)).order_by(m.OpsAdvice.event_id)).all():
+        first = _first(db, e)
+        if first is None and e.state == "open" and now - a.created_at < FRESH:
+            continue  # the first one is still on its way
         a.tell = False
+        event, title, _, path = actions.message(e, "open")
+        text = f"{'AI(예시 응답)' if a.demo else 'AI'}: {a.answer['summary']} 권하는 일: {a.answer['next']}"
+        go = first and e.state == "open" and not actions.muted(db, e, now)
         db.commit()
-        notify.notify_run(db, e.run_no, "bad", text)
+        if go:
+            notify.send_problem(db, "warn", f"AI 요약 · {title}", [text], path)
+
+
+def _first(db: Session, e: m.OpsEvent) -> bool | None:
+    """Was the problem told? None: not yet."""
+    if e.kind == "deploy.failed":  # told as the end of its run (notify.notify_run), right away
+        rec = db.get(m.Run, e.run_no)
+        return rec is not None and notify.wanted(notify.config(db), notify.run_event(rec, "bad"))
+    states = set(db.scalars(select(m.OpsAction.state).where(m.OpsAction.event_id == e.id, m.OpsAction.action == "notify")))
+    return True if "ok" in states else None if states & {"planned", "running"} else False
 
 
 # ---------- on screen ----------

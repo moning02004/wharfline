@@ -83,9 +83,9 @@ def look(now: float, started: float) -> list[str]:
     for d in detect.DETECTORS:
         part(d.__name__, d, at)
     part("evaluate", actions.evaluate, now)
-    part("advice", advice.start, now)
     part("notices", actions.send_notices, now)
-    part("held", advice.send_held, now)
+    part("advice", advice.start, now)  # after the messages: they never wait for an AI
+    part("follow_up", advice.follow_up, now)
     return bad
 
 

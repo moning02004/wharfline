@@ -140,8 +140,6 @@ def message(ev: dict[str, Any], base: str) -> dict[str, Any]:
     if ev.get("by"):
         meta.append(ev["by"])
     lines.append(" · ".join(meta))
-    if ev.get("more"):
-        lines.append(ev["more"])
     if e == "approval":
         lines.append("Owner나 Admin의 승인이 필요해요.")
     return {"title": title, "lines": lines, "url": run_url(base, ev["no"]), "linkText": f"실행 #{ev['no']} 보기" if ev["no"] else "실행 기록 보기"}
@@ -287,12 +285,11 @@ def notify(db: Session, ev: dict[str, Any]) -> None:
         log.exception("could not queue notification for run #%s", ev.get("no"))
 
 
-def notify_run(db: Session, no: int, event: str, more: str = "") -> None:
-    """`more`: one more line, e.g. what an AI said about it."""
+def notify_run(db: Session, no: int, event: str) -> None:
     try:
         rec = db.get(m.Run, no)
         if rec:
-            notify(db, {**run_event(rec, event), "more": more})
+            notify(db, run_event(rec, event))
     except Exception:  # noqa: BLE001
         log.exception("could not queue notification for run #%s", no)
 
