@@ -104,8 +104,12 @@ def for_db(db: Session) -> Scrubber:
     secrets = [x for t in (m.Key, m.Registry) for row in db.scalars(select(t)) if (x := row.get_secret())]
     secrets += notify.load_secrets(db).values()
     secrets += [x for x in (provider.load_key(db), githooks.load_secret(db)) if x]
+    for c in db.scalars(select(m.Cluster)):  # the login of a kubeconfig, also as it stands in the file
+        conn = c.connection()
+        secrets += [x for x in (conn.get("token"), conn.get("key")) if x]
     jobs = db.execute(select(m.Job.name, m.Job.image, m.Job.tag_now, m.Job.extra_images)).all()
     refs = [r for j in jobs for r in (j.image, *(x.get("ref") for x in j.extra_images or [])) if r]
     public = {p for j in jobs for p in (j.name, *j.name.split(" · "), j.tag_now)} | {p for r in refs for p in (r, r.split("/")[0], r.rsplit("/", 1)[-1])}
-    public |= {x for h in db.execute(select(m.Host.name, m.Host.ip, m.Host.ssh_user)) for x in h} | set(db.scalars(select(m.Inventory.name)))
+    public |= {x for h in db.execute(select(m.Host.name, m.Host.ip, m.Host.ssh_user)) for x in h} | set(db.scalars(select(m.Inventory.name))) | set(db.scalars(select(m.Cluster.name)))
+    public |= {k[x] for k in db.scalars(select(m.Job.kube).where(m.Job.deploy_kind == "kubernetes")) for x in ("namespace", "name", "container")}
     return Scrubber(secrets, variables, public)

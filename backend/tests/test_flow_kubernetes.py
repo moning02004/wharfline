@@ -420,3 +420,25 @@ def test_an_operator_does_here_what_a_deployer_does(client, login, kube, cluster
         got[who] = (job["protected"], job["hook"], look["blocked"], look["changes"]["approval"], run["status"], len(service["envs"]), len(cards))
         assert client.post(f"/api/runs/{run['no']}/approve").status_code == 403
     assert got[DEPLOYER] == got[operator] and got[operator][4] == "approval"
+
+
+def test_what_goes_to_an_ai_knows_the_cluster_but_not_its_login(client, kube, cluster):
+    from app import models as m
+    from app.ai import advice, scrub
+    from app.db import SessionLocal
+    from app.ops import events
+
+    job = make(client, kube, cluster, "asked")
+    run = deploy(client, job, "crash1")
+    assert client.post(f"/api/clusters/{cluster['id']}/test").json()["ok"]
+    with SessionLocal() as db:
+        hide = scrub.for_db(db)
+        assert TOKEN not in hide.text(f"x {TOKEN} y") and hide.text("fake shop asked app") == "fake shop asked app"
+        e = db.query(m.OpsEvent).filter(m.OpsEvent.run_no == run["no"]).first() or events.report(db, events.failed(db.get(m.Run, run["no"])))
+        db.flush()
+        text, _ = advice.question(db, e, hide)
+        assert "[클러스터 상태]" in text and "파드 2개 중 1개 준비됨" in text and "[서버 상태]" not in text and "계속 죽어요" in text
+        away = events.report(db, events.Found("cluster.offline", f"cluster:{cluster['id']}", "fake 클러스터 연결 끊김", "x", "bad"))
+        db.flush()
+        assert "fake · 연결됨" in advice.question(db, away, hide)[0]
+        db.rollback()
