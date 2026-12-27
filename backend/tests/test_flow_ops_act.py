@@ -5,7 +5,7 @@ import time
 import pytest
 
 from tests.conftest import DEPLOYER, OWNER, builtin_job, make_session, set_session_cookie, wait_run
-from tests.ops_kit import add_run, change, go, last_action, member, rows, set_mode, tick, titles, wipe
+from tests.ops_kit import add_run, change, go, last_action, member, reachable_inventory, rows, set_mode, tick, titles, wipe
 from tests.test_flow_ops_notice import ops  # noqa: F401 - the clean slate
 
 IMAGE = "ghcr.io/acme/ops-act"
@@ -20,13 +20,13 @@ def job(client, login):
     name = "ops · act"
     found = next((j for j in client.get("/api/jobs").json() if j["name"] == name), None)
     if not found:
-        r = client.post("/api/jobs", json=builtin_job(name, "staging", f"{IMAGE}:v1.0.0"))
+        r = client.post("/api/jobs", json=builtin_job(name, reachable_inventory(), f"{IMAGE}:v1.0.0"))
         assert r.status_code == 200, r.text
         found = r.json()
     with SessionLocal() as db:
         db.query(m.Run).filter(m.Run.job_id == found["id"]).delete()
         db.commit()
-    change("Job", found["id"], tag_now="v1.0.0", rollback=True, protected=False, hook=False, hook_hold=None, hook_rule="v", hook_at=1.0, last_status="ok", env="", inventory="staging")
+    change("Job", found["id"], tag_now="v1.0.0", rollback=True, protected=False, hook=False, hook_hold=None, hook_rule="v", hook_at=1.0, last_status="ok", env="", inventory=reachable_inventory())
     good(found, "v1.0.0")
     yield found
 

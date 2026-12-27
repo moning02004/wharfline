@@ -59,6 +59,20 @@ def change(model: str, key, **values) -> None:
         db.commit()
 
 
+def reachable_inventory(name: str = "ops-act-inv") -> str:
+    """An inventory of its own whose servers all answer: the seeded ones collect servers other tests leave behind
+    (waiting for an agent), and a rollback needs every server."""
+    from app import models as m
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        if not db.scalar(select(m.Inventory).where(m.Inventory.name == name)):
+            db.add(m.Inventory(id=name, name=name, key="staging-deploy", hosts=[
+                m.Host(name=f"{name}-{n}", ip=f"10.9.0.{n}", port=22, ssh_user="deploy", grp="web", host_key="ok", status="on") for n in (1, 2)]))
+            db.commit()
+    return name
+
+
 def add_run(job: dict, status: str, **values) -> int:
     from app import models as m
     from app.db import SessionLocal
