@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import autodeploy, buildrepos, executor, runner
+from .. import autodeploy, buildrepos, executor, preflight, runner
 from .. import models as m
 from .. import store as s
 from ..agenthub import HUB
@@ -107,6 +107,7 @@ def plan(db: Session, setup: rules.Setup, e: m.OpsEvent, now: float) -> None:
 class Claimed:
     id: int
     digests: dict[str, str | None] = field(default_factory=dict)  # "<image>:<tag>" the job would go back to → what the registry has
+    why: dict[str, str] = field(default_factory=dict)  # "<image>:<tag>" it would deploy → registryclient.look's why, "" when it is there
 
 
 def claim(now: float) -> Claimed | None:
@@ -124,11 +125,27 @@ def claim(now: float) -> Claimed | None:
         db.commit()
         got = Claimed(a.id)
         job = db.get(m.Job, a.job_id) if a.job_id else None
-        if a.action == "rollback" and job:
-            for ref, tag in goes_back_to(job).items():
-                if valid(tag):
-                    got.digests[f"{ref}:{tag}"] = runner.registry_digest(db, ref, tag)
+        e = db.get(m.OpsEvent, a.event_id)
+        if a.action in RUNS and job and e and (a.action == "deploy" or db.get(m.Run, e.run_no)):
+            _, tag, extra = would_run(db, a, e, job)
+            ask = [(w.ref, w.tag) for w in preflight.versions(db, job.to_dict(), tag, extra)]
+            if a.action == "rollback":
+                ask += [(ref, to) for ref, to in goes_back_to(job).items() if valid(to)]
+            for ref, tag in dict.fromkeys(ask):
+                got.digests[f"{ref}:{tag}"], got.why[f"{ref}:{tag}"] = runner.ask_registry(db, ref, tag)
         return got
+
+
+def would_run(db: Session, a: m.OpsAction, e: m.OpsEvent, job: m.Job) -> tuple[list[str], str, dict[str, str]]:
+    """(server groups, main image tag, {VAR: tag}) of the run this decision would start."""
+    if a.action == "deploy":
+        main, extra = autodeploy.tags_for(job, e.detail["ref"], e.detail["tag"])
+        return list(job.targets or []), main or (job.tag_now if valid(job.tag_now) else job.default_tag), extra
+    rec = db.get(m.Run, e.run_no)
+    groups = runner.run_groups(db, rec, job.to_dict())
+    if a.action == "retry":
+        return groups, rec.tag, dict(rec.extra_tags or {})
+    return groups, job.tag_now if job.image else "-", {x["var"]: x.get("tagNow") or "" for x in job.extra_images or [] if x.get("var")}
 
 
 def valid(tag: str | None) -> bool:
@@ -178,6 +195,8 @@ def _start(db: Session, a: m.OpsAction, got: Claimed, now: float) -> None:
     elif c.add("규칙이 켜져 있어요", setup.mode != "off", "" if setup.mode != "off" else "그 사이 규칙을 껐어요") and (
             c.add("너무 늦지 않았어요", now - a.created_at < TOO_LATE, "" if now - a.created_at < TOO_LATE else "한 시간 안에 할 수 없어서 하지 않았어요")):
         todo = {"retry": _retry, "rollback": _rollback, "deploy": _deploy, "pause_hook": _pause}[a.action](db, setup, a, e, job, got, c, now)
+        if a.action in RUNS:
+            _preflight(db, a, e, job, got, c)
     if not observe:
         stop = rules.pause_state(db)
         c.add("자동 대응이 멈춰 있지 않아요", not stop, "모두 멈추기가 켜져 있어요" if stop else "")
@@ -248,6 +267,18 @@ def _reachable(db: Session, job: m.Job, groups: list[str], c: Checks) -> None:
     else:
         away = [h.name for h in hosts if executor.agent_skip(h, job.run_user or inv.ssh_user) or not HUB.online(h.id)]
     c.add("대상 서버가 모두 연결돼 있어요", bool(hosts) and not away, f"연결되지 않은 서버: {', '.join(away[:5])}" if away else "" if hosts else "대상 서버가 없어요")
+
+
+def _preflight(db: Session, a: m.OpsAction, e: m.OpsEvent, job: m.Job, got: Claimed, c: Checks) -> None:
+    """배포 전 확인, the same as for a deploy by hand: 막힘 stops it, 주의 is only written down. What a rule asks for beyond
+    that (every server there, the old image still in the registry) stays its own."""
+    groups, tag, extra = would_run(db, a, e, job)
+    wanted = preflight.versions(db, job.to_dict(), tag, extra)
+    for w in wanted:
+        w.why = got.why.get(f"{w.ref}:{w.tag}", "unreachable")  # not asked: it changed since claim
+    found = preflight.judge(db, job, groups, wanted)
+    stop = preflight.stopped(found)
+    c.add("배포 전 확인에서 막히지 않았어요", not stop, stop or " · ".join(x["reason"] for x in found if x["state"] == "warn"))
 
 
 def _again(db: Session, rec: m.Run, job: m.Job, tag: str, extra: dict[str, str], trigger: str, origin: str) -> dict[str, Any]:

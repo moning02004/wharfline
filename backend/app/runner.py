@@ -617,12 +617,12 @@ def wanted_images(job: m.Job, main_tag: str | None, extra: dict[str, str]) -> li
         (x["ref"], extra[x["var"]]) for x in job.extra_images or [] if x.get("var") and x["var"] in extra]
 
 
-def registry_digest(db: Session, ref: str, tag: str) -> str | None:
-    """What the registry has for ref:tag, with the saved login. Asks over the network."""
+def ask_registry(db: Session, ref: str, tag: str) -> tuple[str | None, str]:
+    """What the registry has for ref:tag, with the saved login: (digest, "") or (None, why). Asks over the network."""
     from . import registryclient
     reg = s.registry_for(db, ref)
     user, pw = (reg.user, reg.get_secret() or "") if reg and reg.has_secret else ("", "")
-    return registryclient.resolve(ref, tag, user, pw)
+    return registryclient.look(ref, tag, user, pw)
 
 
 async def _missing_at_registry(db: Session, job: dict, main_tag: str | None, extra: dict[str, str]) -> list[str]:

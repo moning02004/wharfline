@@ -1,7 +1,7 @@
 """배포 전 확인: what a deploy would change, and whether it can work, in words anyone can read.
 
 The confirm dialog shows it (routers/easy.py), and the deploy itself asks the same (`gate`): what the dialog calls 막힘
-is what stops a deploy, whether it was started by hand, approved, or came as an auto-deploy. Every check is
+is what stops a deploy, whether it was started by hand, approved, or decided by 자동 대응 (ops/act.py, `judge`). Every check is
 {key, label, state: pass | warn | block, reason, todo}; `todo` says what to do about it.
 """
 
@@ -195,19 +195,29 @@ def failed_before(db: Session, job: m.Job, wanted: list[Wanted]) -> dict[str, An
 
 
 async def checks(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[str, str] | None = None, approving: int | None = None) -> list[dict[str, Any]]:
-    now = time.time()
     wanted = versions(db, job.to_dict(), tag, extra)
-    inv, hosts = targets(db, job, groups)
     await look(db, wanted)
+    return judge(db, job, groups, wanted, approving)
+
+
+def judge(db: Session, job: m.Job, groups: list[str], wanted: list[Wanted], approving: int | None = None) -> list[dict[str, Any]]:
+    """The checks, once the registries have been asked (`why` of each wanted image). Doesn't wait for anything."""
+    now = time.time()
+    inv, hosts = targets(db, job, groups)
     found = [images(job, wanted), servers(job, inv, hosts, now), disk(hosts, now), others(db, job, approving), settings(db, job), went_back(job, wanted) or failed_before(db, job, wanted)]
     return [x for x in found if x]
 
 
 async def gate(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[str, str] | None = None, approving: int | None = None, code: int = 400) -> None:
     """Stop a deploy the dialog would have called 막힘, with the same words."""
-    stop = [x for x in await checks(db, job, groups, tag, extra, approving) if x["state"] == "block"]
-    if stop:
-        raise HTTPException(code, f"{stop[0]['reason'].rstrip('.')}. {stop[0]['todo']}".strip())
+    if why := stopped(await checks(db, job, groups, tag, extra, approving)):
+        raise HTTPException(code, why)
+
+
+def stopped(found: list[dict[str, Any]]) -> str:
+    """Why the deploy can't start, and what to do about it; "" when it may."""
+    stop = next((x for x in found if x["state"] == "block"), None)
+    return f"{stop['reason'].rstrip('.')}. {stop['todo']}".strip() if stop else ""
 
 
 # ---------- what changes ----------
