@@ -67,6 +67,13 @@ class Tracker:
         return out("before_change", untouched)
 
 
+# The runner's own step names in plain words, as the screens show them (frontend/src/lib/steps.ts). Steps people wrote themselves keep their names.
+STEPS = {"준비": "배포 준비", "플레이북 가져오기": "배포 방법 가져오기", "서버 연결": "서버에 연결", "파일 올리기": "배포 파일 보내기", ".env 전송": "설정값(.env) 보내기",
+         "레지스트리 로그인": "이미지 저장소에 로그인", "플레이북 실행": "서버에서 배포 실행", "클러스터 연결": "클러스터에 연결", "이미지 바꾸기": "새 버전으로 바꾸기",
+         "매니페스트 읽기": "설정(yaml) 가져오기", "바뀌는 것 확인": "바뀌는 것 미리 확인", "적용하기": "클러스터에 적용", "롤아웃 지켜보기": "새 버전이 다 뜨는지 확인",
+         "마무리": "정리하고 마치기", "배포 후 확인": "잘 떴는지 확인"}
+
+
 def label(f: dict[str, Any] | None) -> str:
     f = f or {}
     return (CLUSTER_LABELS if f.get("cluster") else LABELS).get(f.get("kind", ""), "")
@@ -77,5 +84,5 @@ def text(f: dict[str, Any] | None) -> str:
     if not f:
         return ""
     hosts = f.get("hosts") or []
-    where = [f"“{f['step']}” 단계" if f.get("step") else "", (", ".join(hosts[:3]) + (f" 외 {len(hosts) - 3}대" if len(hosts) > 3 else "")) if hosts else ""]
+    where = [f"“{STEPS.get(f['step'], f['step'])}” 단계" if f.get("step") else "", (", ".join(hosts[:3]) + (f" 외 {len(hosts) - 3}대" if len(hosts) > 3 else "")) if hosts else ""]
     return " · ".join([label(f)] + [w for w in where if w])

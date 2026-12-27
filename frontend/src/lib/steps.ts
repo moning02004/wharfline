@@ -1,4 +1,4 @@
-/** Also in backend/app/ai/explain.py (STEPS). The runner's own step names in plain words. Steps people wrote themselves keep their names. */
+/** Also in backend/app/ops/failure.py (STEPS). The runner's own step names in plain words. Steps people wrote themselves keep their names. */
 const PLAIN: Record<string, string> = {
   준비: "배포 준비",
   "플레이북 가져오기": "배포 방법 가져오기",
@@ -17,3 +17,6 @@ const PLAIN: Record<string, string> = {
   "배포 후 확인": "잘 떴는지 확인",
 };
 export const stepLabel = (name: string) => PLAIN[name] ?? name;
+
+/** "v1.8.3으로", "v1.8.2로": 으로 after a number read with a final consonant, except 1, 7, 8 (ㄹ). */
+export const toTag = (tag: string) => `${tag}${/[036]$/.test(tag) ? "으로" : "로"}`;

@@ -305,7 +305,7 @@ function JobStateTable({ jobs }: { jobs: Job[] }) {
                 <td>
                   <span className="font-mono text-[12.5px]">{j.image ? j.tagNow || "-" : <span className="text-faint font-sans">이미지 없음</span>}</span>
                   {newer && (
-                    <span className="ml-2" title="레지스트리에 더 새 버전이 있어요">
+                    <span className={`${j.tagNow}${j.latestTag}`.length > 14 ? "block mt-1" : "ml-2"} title="레지스트리에 더 새 버전이 있어요">
                       <Chip tone="accent">
                         새 버전 <span className="font-mono">{j.latestTag}</span>
                       </Chip>

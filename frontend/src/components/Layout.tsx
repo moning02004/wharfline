@@ -155,7 +155,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <div className="flex-1 w-full max-w-[1320px] mx-auto px-4 md:px-7 pt-7 pb-14 flex flex-col md:flex-row gap-6 md:gap-7">
+      <div className="flex-1 w-full max-w-[1320px] mx-auto px-4 md:px-7 pt-7 pb-24 flex flex-col md:flex-row gap-6 md:gap-7">
         {side && section && (
           <aside aria-label="보조 메뉴" className="md:w-[220px] flex-none flex flex-col gap-5 md:gap-6">
             <nav aria-label={`${section.label} 메뉴`} className="flex md:flex-col gap-x-4 gap-y-0.5 overflow-x-auto scroll-soft">

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { useRun } from "../modals/RunModals";
@@ -39,6 +39,7 @@ export function openAssistant(): boolean {
 /** 도우미: ask in your own words. It looks things up by itself; a change waits on a card for a click. */
 export function Assistant() {
   const { viewAs } = useApp();
+  const form = /^\/jobs\/(new|.+\/(edit|copy)$)/.test(useLocation().pathname); // 저장 sits at the bottom right there
   const { data } = useApi<AiStatus>("/ai/status");
   const [open, setOpen] = useState(false);
   const ready = !!data?.on && !viewAs;
@@ -53,7 +54,7 @@ export function Assistant() {
   if (!ready) return null;
   if (!open)
     return (
-      <Button variant="primary" icon="wand" className="fixed right-5 bottom-5 z-30 h-11! px-4! shadow-pop" onClick={() => setOpen(true)}>
+      <Button variant="primary" icon="wand" className={cx("fixed right-5 z-30 h-11! px-4! shadow-pop", form ? "bottom-20" : "bottom-5")} onClick={() => setOpen(true)}>
         도우미
       </Button>
     );

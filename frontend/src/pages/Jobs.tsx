@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApi, useApp } from "../lib/app";
 import { RunTrigger, useRollbackRule } from "../lib/ops";
+import { toTag } from "../lib/steps";
 import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, kubeMethod, shortImage, useRun } from "../modals/RunModals";
@@ -22,6 +23,9 @@ import { NextStep } from "../components/NextStep";
 import { Term } from "../components/Term";
 import { verifyText } from "../components/VerifyField";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
+
+/** Two long versions side by side (1.27.3-alpine, 1.27.4-alpine) would push 배포하기 out of the table. */
+export const longTag = (j: Job) => `${j.tagNow}${j.latestTag}`.length > 14;
 
 /** The job list, refreshed every few seconds while a CI build or a deploy is in progress. */
 function useJobs() {
@@ -94,7 +98,7 @@ export function useJobActions(afterDelete?: () => void) {
   /** 이전 배포: deploys the version before this one right away (the run log opens). */
   const rollbackButton = (j: Job) =>
     canRollback(j) && (
-      <Button size="sm" variant="ghost" icon="undo" title={`${j.prevTag}로 되돌리기`} onClick={() => rollbackNow(j)}>
+      <Button size="sm" variant="ghost" icon="undo" title={`${toTag(j.prevTag!)} 되돌리기`} onClick={() => rollbackNow(j)}>
         이전 배포
       </Button>
     );
@@ -539,7 +543,7 @@ export function Jobs() {
                     <td>
                       <span className="font-mono text-[12.5px]">{j.image ? j.tagNow || "-" : <span className="text-faint font-sans">-</span>}</span>
                       {j.latestTag && j.latestTag !== j.tagNow && (
-                        <span className="ml-1.5" title="레지스트리에 더 새 버전이 있어요">
+                        <span className={longTag(j) ? "block mt-1" : "ml-1.5"} title="레지스트리에 더 새 버전이 있어요">
                           <Chip tone="accent">
                             새 버전 <span className="font-mono">{j.latestTag}</span>
                           </Chip>
@@ -656,7 +660,7 @@ export function JobDetail() {
             <KV
               labelWidth={96}
               items={[
-                [<Term k="playbook">방법</Term>, j.kube ? kubeMethod(j.kube) : <PlaybookLine job={j} />],
+                [j.kube || j.script ? "방법" : <Term k="playbook">방법</Term>, j.kube ? kubeMethod(j.kube) : <PlaybookLine job={j} />],
                 [<Term k="image" />, <ImageCell job={j} />],
                 [
                   <Term k="inventory">대상</Term>,

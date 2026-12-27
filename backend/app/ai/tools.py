@@ -260,7 +260,7 @@ def rollback_plan(db: Session, who: m.Member, a: JobArgs) -> Plan:
     back = explain.back_to(db, job)
     if not back:
         raise ToolError("돌아갈 이전 버전을 찾지 못했어요.")
-    return _run(db, who, job, f"{job.name}{act.josa(job.name)} {back['label']}{act.josa(back['label'], '으로', '로')} 되돌릴게요", back["tag"], back["extraTags"], True,
+    return _run(db, who, job, f"{job.name} 작업을 {back['label']}{act.josa(back['label'], '으로', '로')} 되돌릴게요", back["tag"], back["extraTags"], True,
                 more=["데이터베이스 변경은 되돌리지 못해요."])
 
 

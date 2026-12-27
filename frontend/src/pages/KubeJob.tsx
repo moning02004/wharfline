@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
+import { toTag } from "../lib/steps";
 import type { Cluster, Job, Key, KubeManifests, KubePreview, KubeTarget, KubeWorkload, PodLog, PodsNow, Repo } from "../lib/types";
 import { since, stamp } from "../lib/time";
 import { ModalFoot, ModalHead } from "../components/Modal";
@@ -641,7 +642,7 @@ export function PodCard({ job }: { job: Job }) {
               </span>
               {can("run") && (
                 <Button size="sm" icon="undo" onClick={() => rollbackNow({ ...job, prevTag: job.tagNow })}>
-                  {job.tagNow}로 되돌리기
+                  {toTag(job.tagNow)} 되돌리기
                 </Button>
               )}
             </span>

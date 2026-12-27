@@ -5,7 +5,7 @@ import { useApi, useApp } from "../lib/app";
 import { useRollbackRule } from "../lib/ops";
 import type { Build, Job, KubeTarget, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
 import { PreflightPanel, usePreflight } from "../components/Preflight";
-import { stepLabel } from "../lib/steps";
+import { stepLabel, toTag } from "../lib/steps";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { FailureCard } from "../components/FailureCard";
 import { Icon } from "../components/Icon";
@@ -133,7 +133,7 @@ export function useRun() {
       try {
         const r = await api.post<{ no: number; status: string }>(`/jobs/${job.id}/runs`, { tag: job.prevTag, groups: job.targets, extraTags, rollback: true });
         app.refresh();
-        if (r.status === "approval") app.toast(`${job.prevTag}로 되돌리기 승인을 요청했어요`);
+        if (r.status === "approval") app.toast(`${toTag(job.prevTag!)} 되돌리기 승인을 요청했어요`);
         else openLog(r.no);
       } catch (e) {
         app.toast(errMsg(e), "error");
