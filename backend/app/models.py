@@ -151,6 +151,40 @@ class Host(Base):
                           "containers": info.get("containers") or [], "health": report.view(info)} if self.agent_id else None}
 
 
+class Cluster(EncryptedSecret, Base):
+    """A Kubernetes cluster jobs deploy to (app/k8s). The secret is what a kubeconfig's one context needs to log in
+    (k8s.client.read_config) as JSON; no API returns it."""
+
+    __tablename__ = "clusters"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    ord: Mapped[int] = mapped_column(Integer, Identity())
+    name: Mapped[str] = mapped_column(String(64), unique=True)
+    env: Mapped[str] = mapped_column(String(16))  # production | staging | development | other
+    server: Mapped[str] = mapped_column(String(512))
+    context: Mapped[str] = mapped_column(String(255))
+    auth: Mapped[str] = mapped_column(String(16))  # token | cert
+    created_by: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    checked_at: Mapped[float | None] = mapped_column(Float)
+    seen_at: Mapped[float | None] = mapped_column(Float)  # the last check that worked
+    error: Mapped[str] = mapped_column(String(300), default="", server_default="")  # what the last check said; "" when it worked
+    fails: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))  # checks in a row that didn't
+    # What the last check that worked saw (k8s.client.probe, k8s.check): {version, nodes, nodesReady, namespaces, broad, workloads}
+    info: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+
+    def crypto_context(self) -> str:
+        return f"cluster:{self.id}"
+
+    def connection(self) -> dict[str, Any]:
+        return json.loads(self.get_secret() or "{}")
+
+    def to_dict(self) -> dict[str, Any]:
+        info = self.info or {}
+        return {"id": self.id, "name": self.name, "env": self.env, "context": self.context, "server": self.server, "auth": self.auth,
+                "createdBy": self.created_by, "createdAt": self.created_at, "ok": not self.error, "error": self.error, "checkedAt": self.checked_at,
+                "seenAt": self.seen_at, **{k: info.get(k) for k in ("version", "nodes", "nodesReady", "broad")}, "namespaces": info.get("namespaces") or []}
+
+
 class EnrollToken(Base):
     """A one-time token an agent trades for its place on a server. Only the SHA-256 is kept; it expires in minutes."""
 
@@ -365,11 +399,17 @@ class Job(Base):
     # 도메인: routed through each server's nginx proxy after a deploy (app/jobsites.py): [{domain, target}], and
     # {domain, gone: true} for ones taken off, which the next deploy removes.
     sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # 배포 방식 (app/deployers.py): compose (servers; `inventory` and `targets`) | kubernetes (`kube`)
+    deploy_kind: Mapped[str] = mapped_column(String(16), default="compose", server_default="compose")
+    # {cluster: id, namespace, kind: Deployment | StatefulSet, name, container, timeout: seconds}
+    kube: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
     def to_dict(self) -> dict[str, Any]:
         r = self.playbook_repo
-        if self.script is not None:
+        if self.deploy_kind == "kubernetes":
+            playbook = {"repo": "", "kind": "kubernetes", "url": "", "branch": "-", "path": f"{self.kube['kind']} {self.kube['name']}"}
+        elif self.script is not None:
             playbook = {"repo": self.repo or "", "kind": "script", "url": r.url if r else "", "branch": r.branch if r else "",
                         "path": "Docker Compose" if self.compose else f"SSH 스크립트 · {len(self.script)}단계"}
         elif self.repo is None:  # a playbook uploaded with its files (stored in `files`, run from a temp folder)
@@ -377,7 +417,8 @@ class Job(Base):
         else:
             playbook = {"repo": self.repo, "kind": r.kind if r else "git", "url": r.url if r else "",
                         "branch": r.branch if r else "-", "path": self.book}
-        return {"id": self.id, "name": self.name, "image": self.image, "tagNow": self.tag_now, "defaultTag": self.default_tag,
+        return {"id": self.id, "name": self.name, "deployKind": self.deploy_kind, "kube": self.kube,
+                "image": self.image, "tagNow": self.tag_now, "defaultTag": self.default_tag,
                 "playbook": playbook, "script": self.script, "servicePath": self.service_path,
                 "compose": self.compose, "composePath": self.book if self.compose else None,
                 "files": [{"path": f["path"], "size": len(f["content"].encode())} for f in self.files or []],

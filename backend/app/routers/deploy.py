@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from .. import buildrepos
 from .. import bundles
+from .. import deployers
 from .. import deploystatus
 from .. import events
 from .. import executor
@@ -62,16 +63,12 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
     a list (one job's view reads its own)."""
     rows = rows or ViewRows(db, [job])
     j = job.to_dict()
-    inv = rows.inventories.get(j["inventory"])
     img = rows.image(j["image"])
     has_image = bool(j["image"])
-    with_skip = lambda hs: [{**h, "skip": s.host_skip(h)} for h in hs]  # noqa: E731
+    to = deployers.of(j)
     return {
         **j,
-        "inventoryHostCount": len(inv["hosts"]) if inv else 0,
-        "targetLabel": s.target_label(j["targets"], inv),
-        "targetHosts": with_skip(s.target_hosts(inv, j["targets"])),
-        "groups": {g: with_skip(hs) for g, hs in s.groups_of(inv).items()},
+        **(to.view_of(rows.inventories.get(j["inventory"]), j) if to is deployers.SERVERS else to.view(db, j)),  # servers: read ahead
         "imageTags": img["tags"],
         "latestTag": img["tags"][0]["name"] if img["tags"] else None,
         "prevTag": s.prev_tag(db, j, img),
@@ -172,7 +169,7 @@ def problem_alerts(db: Session, who: m.Member | None, shown: set[str]) -> list[d
         told = db.scalar(select(m.OpsAction.id).where(m.OpsAction.event_id == e.id, m.OpsAction.action == "notify", m.OpsAction.state == "ok").limit(1))
         out.append({"kind": e.kind, "tone": "bad" if e.severity == "bad" else "warn", "title": e.title, "hostId": e.host_id, "eventId": e.id,
                     "sub": " · ".join(x for x in ((e.detail or {}).get("text", ""), "알림 보냄" if told else "") if x),
-                    **({"run": e.run_no} if e.run_no else {"to": f"/jobs/{e.job_id}" if e.job_id else "/inventory" if e.host_id or e.kind == "system.network" else "/notify"})})
+                    **({"run": e.run_no} if e.run_no else {"to": f"/jobs/{e.job_id}" if e.job_id else "/clusters" if e.kind == "cluster.offline" else "/inventory" if e.host_id or e.kind == "system.network" else "/notify"})})
     return out
 
 
@@ -960,6 +957,8 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job = seen_job(db, job_id, me)
     if not s.can_edit(me, job):  # the signed-in member, never the X-View-As preview
         raise HTTPException(403, NO_EDIT)
+    if job.deploy_kind != "compose":
+        raise HTTPException(400, "쿠버네티스 작업은 쿠버네티스 작업 편집 화면에서 고쳐 주세요.")  # routers/kubernetes.py
     if body.envMode == "paste" and not s.can(me, "env"):
         raise HTTPException(403, s.NO_PERM)  # pasting writes .env values
     if not s.can(me, "run_protected"):
@@ -1197,9 +1196,8 @@ async def repo_check(job_id: str, body: RepoCheckIn, db: Session = Depends(get_d
 async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # async: the runner schedules a task on the event loop
     job = seen_job(db, job_id, s.current_member(db))
     j = job.to_dict()
-    hosts = [h for h in s.target_hosts(s.inv_of(db, j), body.groups) if not s.host_skip(h)]
-    if not hosts:
-        raise HTTPException(400, "배포할 수 있는 서버가 없어요.")
+    if why := deployers.of(j).blocked(db, j, body.groups):
+        raise HTTPException(400, f"{why}.")
     tag = body.tag.strip() or "latest"
     if job.image:
         if tag != "latest" and not s.TAG_RE.match(tag):
@@ -1450,7 +1448,7 @@ def get_run(no: int, db: Session = Depends(get_db), scope: set[str] | None = Dep
     base = run_view(rec, member_names(db))
     if job:
         j = job.to_dict()
-        base.update(method=runner.method_label(j), playbook=j["playbook"], image=job.image, inventory=job.inventory)
+        base.update(method=runner.method_label(j), playbook=j["playbook"], image=job.image, inventory=deployers.of(j).place(db, j))
         built = githooks.build_for_tag(db, job.build_repos, job.image, rec.tag, scope) if job.image else None
         base["build"] = built.to_dict() if built else None
     if rec.status == "queued":  # not started yet: say what it waits for

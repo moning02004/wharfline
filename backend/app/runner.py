@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from . import executor
+from . import deployers, executor
 from . import githooks
 from . import repofiles
 from . import notify
@@ -40,6 +40,8 @@ PACE = 1.0
 
 def method_label(job: dict) -> str:
     pb = job["playbook"]
+    if pb["kind"] == "kubernetes":
+        return f"쿠버네티스 {pb['path']}"
     if job.get("script") is not None:
         return f"SSH 스크립트 ({len(job['script'])}단계)"
     if pb["kind"] == "upload":
@@ -424,9 +426,10 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
     tag = s.resolve_tag(s.image_of(db, job), requested_tag) if job.get("image") else "-"
     extras = pin_extra_tags(db, job, extra_tags)
     job = {**job, "extraTags": extras}
-    step_names = (executor.step_names(db, job) if not executor.simulated()
+    to = deployers.of(job)
+    step_names = (to.steps(db, job) if not to.simulated()
                   else [st["name"] for st in build_script(db, job, groups, no, tag, trigger)])
-    rec = m.Run(no=no, job=job["name"], job_id=job["id"], target=s.target_label(groups, s.inv_of(db, job)), tag=tag,
+    rec = m.Run(no=no, job=job["name"], job_id=job["id"], target=to.label(db, job, groups), tag=tag,
                 status=status, by=s.actor_name(db), trigger=trigger, time="방금", started_at=time.time(), duration="-", steps=step_names,
                 requested_by=requested_by, extra_tags=extras or None, files_ver=job.get("filesVer"), build_id=build_id,
                 origin=origin, ops_action_id=ops_action)
@@ -443,15 +446,15 @@ def create_run(db: Session, job: dict, groups: list[str], requested_tag: str, tr
 def launch(db: Session, rec: m.Run, job: dict, groups: list[str], requested_tag: str | None = None, note: str | None = None) -> dict:
     """Start playing a run row back in a background task; commits. `note` adds a line under the trigger (e.g. who approved)."""
     job = {**job, "extraTags": rec.extra_tags or {}}
-    plan = None
-    if executor.simulated():
+    plan, to = None, deployers.of(job)
+    if to.simulated():
         steps = _script(db, job, groups, rec.no, rec.tag, rec.trigger, requested_tag)
         if note:
             steps[0]["lines"].insert(2, ("y", note))
         step_names = [st["name"] for st in steps]
     else:
         head = real_head(db, job, groups, rec, requested_tag, note)
-        plan = executor.build_plan(db, job, groups, rec.no, rec.tag, head)
+        plan = to.plan(db, job, groups, rec.no, rec.tag, head)
         plan.trigger = rec.trigger
         step_names = plan.steps
     rec.status, rec.time, rec.steps, rec.started_at = "run", "방금", step_names, time.time()
@@ -470,8 +473,6 @@ def launch(db: Session, rec: m.Run, job: dict, groups: list[str], requested_tag:
 
 def real_head(db: Session, job: dict, groups: list[str], rec: m.Run, requested_tag: str | None, note: str | None) -> list[Line]:
     """The first lines of a real run's log: who started it, what it deploys, where."""
-    inv = s.inv_of(db, job)
-    hosts = s.target_hosts(inv, groups)
     who = s.actor_name(db)
     lines: list[Line] = [("h", f"▶ 실행 #{rec.no} · {job['name']}")]
     if rec.trigger == "되돌리기":
@@ -491,7 +492,7 @@ def real_head(db: Session, job: dict, groups: list[str], rec: m.Run, requested_t
     elif job.get("script") is None:
         lines.append(("", "이미지: 없음 · 플레이북만 실행"))
     lines += extra_image_lines(job)
-    lines.append(("", f"대상: {job['inventory']} / {s.target_label(groups, inv)} → {', '.join(h['ip'] for h in hosts)}"))
+    lines.append(("", f"대상: {deployers.of(job).describe(db, job, groups)}"))
     return lines
 
 
@@ -574,8 +575,8 @@ async def _auto_after(job_id: str) -> None:
         if why := hold.reason(job, wanted_images(job, p["tag"], p["extra"])):  # held while this waited
             return skip(why)
         j = job.to_dict()
-        if not [h for h in s.target_hosts(s.inv_of(db, j), j["targets"]) if not s.host_skip(h)]:
-            return skip("배포할 수 있는 서버가 없어요", note=False)
+        if why := deployers.of(j).blocked(db, j, j["targets"]):
+            return skip(why, note=False)
         main = p["tag"] or (job.tag_now if job.tag_now not in ("", "-") else job.default_tag)
         ask = False
         if repofiles.from_repo(job):  # the repo's files go out with it; when they changed, maybe someone looks first

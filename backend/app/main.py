@@ -15,7 +15,7 @@ from .db import SessionLocal, engine
 from .prestart import alembic_config
 from . import githooks, notify
 from .ops import loop as ops_loop
-from .routers import admin, agent, auth, deploy, envs, integrations, notifications, ops, resources
+from .routers import admin, agent, auth, deploy, envs, integrations, kubernetes, notifications, ops, resources
 from .runner import mark_interrupted, resume_queued
 
 log = logging.getLogger("wharfline")
@@ -34,7 +34,7 @@ def check_keys() -> None:
     """Refuse to start without a master key, or if stored data needs a key that is not loaded."""
     ring = crypto.keyring()
     with SessionLocal() as db:
-        used = set(db.scalars(union(*(select(t.kek_id).where(t.kek_id.is_not(None)) for t in (m.EnvSet, m.EnvVersion, m.JobSecretVars, m.Key, m.Registry, m.Member)))))
+        used = set(db.scalars(union(*(select(t.kek_id).where(t.kek_id.is_not(None)) for t in (m.EnvSet, m.EnvVersion, m.JobSecretVars, m.Key, m.Registry, m.Member, m.Cluster)))))
         hook_secret = githooks.secret_envelope(db)
         if hook_secret:
             used.add(hook_secret.kek_id)
@@ -79,7 +79,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth, deploy, resources, envs, admin, integrations, notifications, ops, agent):
+for r in (auth, deploy, resources, envs, admin, integrations, notifications, ops, agent, kubernetes):
     app.include_router(r.router)
 app.include_router(integrations.hooks)
 

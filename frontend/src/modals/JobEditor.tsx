@@ -18,6 +18,7 @@ import { RepoAutofill, type RepoDraft } from "../components/RepoAutofill";
 import { GroupModal } from "./AccessModals";
 import { FileWorkspaceModal, NEW_FILE, riskyIn, useBundleUpload, type FileUpdate } from "./FileWorkspace";
 import { PlaybookEditor } from "../pages/PlaybookEditor";
+import { KubeJobEditor } from "../pages/KubeJob";
 import { Banner, Button, Check, Chip, Field, Hint, Input, Loading, PageHeader, Select, Seg, Switch, Textarea, cx } from "../components/ui";
 
 /* Same rules as the server (docs/deploy-simplify.md). */
@@ -366,6 +367,7 @@ export function EditJobPage() {
   const back = useBack(job ? `/jobs/${job.id}` : "/jobs");
   if (!job) return <>{gone}</>;
   if (!job.canEdit) return <EditorMissing text="이 배포 작업을 고칠 권한이 없어요." />;
+  if (job.kube) return <KubeJobEditor key={job.id} mode="edit" job={job} onClose={back} />;
   if (job.playbook.kind === "upload" || job.playbook.kind === "git") return <PlaybookEditor key={job.id} mode="edit" job={job} onClose={back} />;
   return <JobEditor key={job.id} mode="edit" job={job} onClose={back} initialGuide={false} />;
 }
@@ -388,6 +390,7 @@ export function CopyJobPage() {
     );
   }, [job, files]);
   if (!job) return <>{gone}</>;
+  if (job.kube) return <KubeJobEditor mode="copy" job={job} onClose={back} />;
   if (job.playbook.kind === "upload" || job.playbook.kind === "git") return <PlaybookEditor mode="copy" job={job} onClose={back} />;
   if (err) return <EditorMissing text={`파일을 불러오지 못했어요: ${err}`} />;
   if (files === null) return <Loading />;
@@ -2389,7 +2392,7 @@ function TrackImagesModal({
   );
 }
 
-function Toggle({ checked, onChange, title, desc, disabled }: { checked: boolean; onChange: (v: boolean) => void; title: string; desc: string; disabled?: boolean }) {
+export function Toggle({ checked, onChange, title, desc, disabled }: { checked: boolean; onChange: (v: boolean) => void; title: string; desc: string; disabled?: boolean }) {
   return (
     <div className="flex items-start gap-3 px-3.5 py-2.5">
       <div className="flex-1 min-w-0 text-[13px]">
@@ -2884,7 +2887,7 @@ function LinkRows({ items, onChange }: { items: LinkDraft[]; onChange: (x: LinkD
   );
 }
 
-function HookRulePicker({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
+export function HookRulePicker({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   const custom = value.startsWith("re:");
   return (
     <div className="flex flex-col gap-2 px-3.5 pb-3 -mt-1">

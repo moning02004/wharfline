@@ -18,6 +18,8 @@ def of(db: Session, job: m.Job) -> dict[str, Any]:
     secret = db.get(m.JobSecretVars, job.id)
     setup = [job.repo, job.book, job.script, job.service_path, job.play_vars, job.run_user, job.compose, job.inventory,
              secret.nonce.hex() if secret else None]
+    if job.kube:
+        setup.append({k: v for k, v in job.kube.items() if k != "timeout"})
     repo = db.scalar(select(m.Repo).where(m.Repo.name == job.repo)) if job.repo else None
     # A script job's files are kept in the job (files_ver) even when they come from a repo; a playbook's and a
     # Compose app's are fetched when the run starts, so what an earlier run used isn't known here.

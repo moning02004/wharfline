@@ -11,6 +11,11 @@ export type HostTone = "ok" | "warn" | "bad";
  * (agent connected). The one rule behind every server count and server dot on the screens.
  */
 export function hostState(h: Host): { ok: boolean; tone: HostTone; label: string; detail: string } {
+  if (h.mode === "cluster") {
+    if (h.status === "off") return { ok: false, tone: "bad", label: "연결 안 됨", detail: h.skip || "클러스터에 연결할 수 없어요" };
+    if (h.want == null) return { ok: true, tone: "warn", label: "상태 확인 전", detail: "클러스터에서 아직 찾지 못했어요" };
+    return { ok: true, tone: h.ready === h.want ? "ok" : h.ready ? "warn" : "bad", label: `준비 ${h.ready}/${h.want}`, detail: "준비된 파드 / 있어야 할 파드" };
+  }
   if (h.hostKey === "changed") return { ok: false, tone: "bad", label: "호스트 키 확인 필요", detail: "확인 전까지 배포에서 빠져요" };
   if (h.mode === "ssh" || (!h.mode && !h.agent)) return { ok: false, tone: "warn", label: "에이전트 없음", detail: "인벤토리에서 에이전트로 전환해야 배포돼요" };
   if (h.mode === "pending" || h.status === "pending") return { ok: false, tone: "warn", label: "에이전트 등록 대기", detail: "서버에서 설치 명령을 실행해야 해요" };
@@ -29,6 +34,7 @@ export function hostState(h: Host): { ok: boolean; tone: HostTone; label: string
 
 const hostTitle = (h: Host) => {
   const st = hostState(h);
+  if (h.mode === "cluster") return `${h.ip} ${h.name} · ${h.group}\n${st.label} · ${st.detail}`;
   return `${h.name} · ${h.ip}${h.port && h.port !== 22 ? `:${h.port}` : ""} · ${h.group}\n${st.label}${st.ok ? "" : ` · ${st.detail}`}`;
 };
 
@@ -49,6 +55,7 @@ function HostName({ h }: { h: Host }) {
  */
 export function TargetCell({ job: j, max = 3 }: { job: Job; max?: number }) {
   const [open, setOpen] = useState(false);
+  if (j.kube) return <ClusterTarget job={j} />;
   const hosts = j.targetHosts;
   const okCount = hosts.filter((h) => hostState(h).ok).length;
   const shown = open ? hosts : hosts.slice(0, max);
@@ -81,6 +88,25 @@ export function TargetCell({ job: j, max = 3 }: { job: Job; max?: number }) {
       ) : (
         <span className="text-[12px] text-faint">대상 서버 없음</span>
       )}
+    </span>
+  );
+}
+
+/** "클러스터 · 네임스페이스 · 워크로드" and how many of its pods are ready. */
+function ClusterTarget({ job: j }: { job: Job }) {
+  const h = j.targetHosts[0];
+  const st = hostState(h);
+  return (
+    <span className="flex flex-col gap-1 min-w-0" title={hostTitle(h)}>
+      <span className="text-[12.5px] whitespace-nowrap">
+        <span className="font-medium">{j.inventory}</span>
+        <span className="text-faint"> · </span>
+        <span className="text-muted">{j.targetLabel}</span>
+      </span>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+        <span className="dot" style={{ ["--dot" as string]: `var(--${st.tone})` }} />
+        <span className={cx("text-[12.5px] tabular-nums", st.tone !== "ok" && "text-muted")}>{st.label}</span>
+      </span>
     </span>
   );
 }

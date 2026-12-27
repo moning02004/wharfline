@@ -1,0 +1,46 @@
+# Wharfline에 줄 최소 권한. "shop"을 배포할 네임스페이스 이름으로 바꿔 쓰세요.
+# 네임스페이스가 여러 개면 Role과 RoleBinding을 네임스페이스마다 하나씩 더 만드세요.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: wharfline, namespace: shop }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: wharfline-deploy, namespace: shop }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list, patch]        # 워크로드를 보고 이미지를 바꿔요
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, delete]            # 파드 상태를 봐요. delete는 StatefulSet을 되돌릴 때 고장 난 파드를 치우는 데만 써요
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: wharfline-deploy, namespace: shop }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: wharfline-deploy }
+subjects: [{ kind: ServiceAccount, name: wharfline, namespace: shop }]
+---
+# 선택: 네임스페이스 목록과 노드 수를 화면에 보여 줘요. 없어도 배포는 돼요.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: wharfline-view }
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, nodes]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: wharfline-view }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wharfline-view }
+subjects: [{ kind: ServiceAccount, name: wharfline, namespace: shop }]
+---
+# 만료되지 않는 토큰. 이 Secret을 지우면 Wharfline의 접속이 바로 끊겨요.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wharfline-token
+  namespace: shop
+  annotations: { kubernetes.io/service-account.name: wharfline }
+type: kubernetes.io/service-account-token

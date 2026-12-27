@@ -98,9 +98,66 @@ export interface Host {
   fingerprint?: string | null;
   status: "on" | "off" | "pending";
   /** agent: deploys through its agent · pending: waiting for the agent to enroll · ssh: old server, needs converting */
-  mode?: "agent" | "pending" | "ssh";
+  /** cluster: a workload of a Kubernetes cluster in the place of a server (name: the workload, ip: its kind, group: the namespace) */
+  mode?: "agent" | "pending" | "ssh" | "cluster";
   agent?: AgentInfo | null;
   skip?: string;
+  /** cluster: ready pods and how many there should be, as last seen; null when not seen yet */
+  ready?: number | null;
+  want?: number | null;
+}
+
+/** What a connection check finds. nodes: null when the login may not list them. */
+export interface ClusterFound {
+  version: string;
+  nodes: number | null;
+  nodesReady: number | null;
+  /** The login may do anything in the cluster */
+  broad?: boolean;
+  /** deploy: the login may change workloads there */
+  namespaces: { name: string; deploy: boolean }[];
+}
+
+/** 리소스 › 클러스터. server and broad only for those who manage clusters; the kubeconfig is never sent. */
+export interface Cluster extends ClusterFound {
+  id: string;
+  name: string;
+  env: string;
+  server?: string;
+  ok: boolean;
+  error: string;
+  checkedAt: number | null;
+  seenAt: number | null;
+  jobs: { id: string; name: string }[];
+}
+
+export interface KubeTarget {
+  cluster: string;
+  namespace: string;
+  kind: "Deployment" | "StatefulSet";
+  name: string;
+  container: string;
+  /** seconds a rollout may take */
+  timeout: number;
+}
+
+export interface KubeWorkload {
+  kind: KubeTarget["kind"];
+  name: string;
+  want: number;
+  ready: number;
+  containers: { name: string; image: string }[];
+}
+
+/** GET /jobs/{id}/pods: a Kubernetes job's workload right now. */
+export interface PodsNow {
+  ok: boolean;
+  error: string;
+  want: number | null;
+  ready: number | null;
+  image: string;
+  tag: string;
+  pods: { name: string; ready: boolean; restarts: number; image: string; node: string; startedAt: string | null; state: string; tone: "ok" | "warn" | "bad" | "neutral"; text: string }[];
 }
 
 export interface Inventory {
@@ -150,7 +207,7 @@ export interface PlaybookInfo {
 export interface JobPlaybook {
   repo: string;
   /** upload: a playbook uploaded with its files (Job.files), path is the playbook among them. */
-  kind: "git" | "local" | "builtin" | "script" | "upload";
+  kind: "git" | "local" | "builtin" | "script" | "upload" | "kubernetes";
   url: string;
   branch: string;
   path: string;
@@ -184,6 +241,10 @@ export interface Job {
   autoDelay?: number | null;
   /** Services of the job's compose / Kubernetes files that run each image, by "<ref>|<variable>" ("" for the main one). */
   imageServices?: Record<string, string[]>;
+  /** 배포 방식: servers (compose, scripts, playbooks) or a Kubernetes cluster. */
+  deployKind: "compose" | "kubernetes";
+  /** Kubernetes jobs: the container whose image a deploy changes. */
+  kube: KubeTarget | null;
   inventory: string;
   targets: string[];
   env: string;

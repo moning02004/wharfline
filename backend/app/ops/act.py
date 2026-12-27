@@ -21,10 +21,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import autodeploy, buildrepos, executor, runner
+from .. import autodeploy, buildrepos, deployers, runner
 from .. import models as m
 from .. import store as s
-from ..agenthub import HUB
 from ..db import SessionLocal
 from . import actions, detect, events, failure, hold, jobconfig, rules
 from .events import Found
@@ -240,14 +239,7 @@ def _protected(job: m.Job, c: Checks) -> None:
 
 
 def _reachable(db: Session, job: m.Job, groups: list[str], c: Checks) -> None:
-    """Every target server, not just one: going back on half of them leaves two versions running."""
-    inv = db.scalar(select(m.Inventory).where(m.Inventory.name == job.inventory))
-    hosts = [h for h in (inv.hosts if inv else []) if not groups or h.grp in groups]
-    if executor.simulated():
-        away = [h.name for h in hosts if s.host_skip(h.to_dict())]
-    else:
-        away = [h.name for h in hosts if executor.agent_skip(h, job.run_user or inv.ssh_user) or not HUB.online(h.id)]
-    c.add("대상 서버가 모두 연결돼 있어요", bool(hosts) and not away, f"연결되지 않은 서버: {', '.join(away[:5])}" if away else "" if hosts else "대상 서버가 없어요")
+    c.add(*deployers.of(job).reach(db, job, groups))
 
 
 def _again(db: Session, rec: m.Run, job: m.Job, tag: str, extra: dict[str, str], trigger: str, origin: str) -> dict[str, Any]:
