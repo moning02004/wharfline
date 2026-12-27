@@ -982,7 +982,7 @@ export function NewPlaybookPage() {
  * The repo address: typed by hand, or picked from the Git repos already registered (shown when the field is
  * clicked, narrowed as you type). Picking one fills the branch too, and the repo's saved access is reused.
  */
-function RepoUrlInput({ id, value, onChange, repos, onPick }: { id: string; value: string; onChange: (v: string) => void; repos: Repo[]; onPick: (r: Repo) => void }) {
+export function RepoUrlInput({ id, value, onChange, repos, onPick }: { id: string; value: string; onChange: (v: string) => void; repos: Repo[]; onPick: (r: Repo) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);

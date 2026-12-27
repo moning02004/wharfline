@@ -139,6 +139,32 @@ export interface KubeTarget {
   container: string;
   /** seconds a rollout may take */
   timeout: number;
+  /** "manifest": a deploy applies the yaml in `path` of the job's repo. Absent: only the image changes. */
+  mode?: "image" | "manifest";
+  path?: string;
+}
+
+/** POST /kube-manifests: a repo's folders with Kubernetes yaml, and what one of them holds. */
+export interface KubeManifests {
+  commit: string;
+  folders: string[];
+  path: string;
+  kustomize: boolean;
+  /** Why this folder can't be deployed; empty when it can. */
+  error: string;
+  objects: { kind: string; name: string }[];
+  workloads: KubeWorkload[];
+}
+
+/** POST /jobs/{id}/kube-preview: what deploying a version would change. */
+export interface KubePreview {
+  tag: string;
+  ref: string;
+  commit: string;
+  path: string;
+  kustomize: boolean;
+  note: string;
+  items: { kind: string; name: string; what: "new" | "changed" | "same" | ""; changes: string[]; error: string }[];
 }
 
 export interface KubeWorkload {

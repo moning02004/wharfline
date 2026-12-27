@@ -207,14 +207,20 @@ Authorization: Basic <git에 저장된 로그인>
 
 1. **리소스 → 클러스터 → 클러스터 추가**(Owner/Admin): 이름, 환경, kubeconfig를 넣어요. '연결 테스트'가 버전, 노드 수, 배포할 수 있는 네임스페이스를 보여 줘요. 연결이 안 되는 kubeconfig는 저장하지 않아요.
 2. **배포 작업 → 작업 추가 → 쿠버네티스 배포 추가**: 클러스터, 네임스페이스, 워크로드(Deployment·StatefulSet), 컨테이너를 골라요. 이미지는 지금 떠 있는 워크로드에서 읽어 와요. 워크로드는 미리 클러스터에 있어야 해요.
+   - 여기서 **매니페스트 적용**을 고르면 Git 저장소의 yaml 폴더(또는 kustomize 폴더)를 적용해요. 저장소와 폴더, 그 안의 앱을 골라요. 앱이 아직 클러스터에 없으면 첫 배포가 만들어요.
 
 - **배포하면**: 컨테이너의 이미지만 새 버전으로 바꾸고(다이제스트로 고정), 새 파드가 모두 준비될 때까지 지켜봐요. 이미지를 못 받거나, 계속 죽거나, 자원이 부족하면 로그에 파드마다 이유를 적어요. 제한 시간(기본 5분)을 넘기면 실패예요. 태그가 레지스트리에 없거나(약 40초 동안 계속) 3번 넘게 다시 시작해도 죽으면 기다리지 않고 바로 실패로 끝내요. 실패해도 저절로 되돌리지는 않아요. '이전 배포'를 누르거나 자동 대응의 되돌리기 규칙을 켜 두면 마지막으로 성공한 이미지를 다시 넣어요.
+- **매니페스트 적용**: 배포할 때마다 저장소를 새로 읽어요. 이미지 태그와 이름이 같은 Git 태그가 있으면 그 커밋을, 없으면 브랜치를 써요. 작업의 이미지를 쓰는 컨테이너에는 모두 배포할 버전을 넣어요(yaml에 적힌 태그는 무시해요). 먼저 클러스터에 바꾸지 않고 물어봐서(server-side dry-run) 만들어짐·바뀜·그대로를 로그에 적고, 하나라도 거절되면 아무것도 적용하지 않아요. 작업 화면의 '바뀌는 것 보기'로 배포 전에 볼 수도 있어요.
+  - **받는 종류**: Deployment, StatefulSet, Service, ConfigMap, Ingress, HorizontalPodAutoscaler, CronJob, Job. Secret, 클러스터 전체에 걸친 것(Namespace, ClusterRole, CRD 등), 작업의 네임스페이스가 아닌 것, 노드에 손대는 파드(hostPath, hostNetwork, privileged 등)는 거절해요.
+  - **이전 배포**: 그 버전을 배포할 때 적용한 yaml을 실행 기록에 남겨 두었다가 그대로 다시 적용해요. ConfigMap도 그때 값으로 돌아가요. 데이터베이스에 그대로 저장하니 ConfigMap에 비밀번호를 적지 마세요.
+  - **지우지 않아요**: 폴더에서 파일을 빼도 클러스터의 리소스는 남아요. 직접 지워 주세요. ConfigMap만 바뀌면 떠 있는 파드는 다시 시작하지 않아요(쿠버네티스가 원래 그래요).
+  - **kustomize**: 저장소 안의 파일만 써요. 다른 주소를 가리키는 것, helmCharts, generators·transformers·validators 플러그인은 받지 않아요. backend 이미지에 kustomize가 들어 있고, 이미지를 쓰지 않으면 `WHARFLINE_KUSTOMIZE`에 실행 파일 경로를 주세요.
 - **파드 로그**: 작업 화면의 파드마다 최근 200줄을 봐요(다시 시작하기 전 로그도). 배포할 수 있는 역할(Owner, Admin, Deployer)만 볼 수 있어요. 비밀번호·토큰처럼 보이는 값은 이름과 모양으로 찾아 가리지만, 앱이 다른 모양으로 찍은 비밀 값까지 알아보지는 못해요.
 - **StatefulSet을 되돌릴 때** 고장 난 파드가 남아 롤아웃을 막으면 그 파드를 지워요(쿠버네티스의 알려진 제약이에요). 준비된 파드는 지우지 않아요.
 - **kubeconfig**: 지금 컨텍스트의 주소, CA, 토큰(또는 인증서)만 뽑아 암호화해 저장하고 다시 보여 주지 않아요. 다른 프로그램을 실행하는 것(`exec`: EKS, GKE의 기본 kubeconfig), 파일을 가리키는 것, 서버 인증서를 확인하지 않는 것은 받지 않아요. 그런 클러스터는 아래처럼 토큰을 만들어 쓰세요.
 - **주소**: kubeconfig의 `server`는 Wharfline backend 컨테이너에서 닿는 주소여야 해요(`127.0.0.1`이면 닿지 않아요).
 - **연결 확인**: 1분마다 확인해요. 끊기면 대시보드와 자동 대응에 보이고, 다시 연결될 때까지 그 클러스터에는 배포하지 않아요.
-- **아직 안 되는 것**: 매니페스트(레포의 yaml, kustomize, helm) 적용, 한 작업에서 컨테이너 여러 개 바꾸기, DaemonSet·CronJob. ArgoCD나 Flux가 관리하는 워크로드는 그 도구가 이미지를 되돌려 놓으니 이 방식으로 배포하지 마세요.
+- **아직 안 되는 것**: helm 차트, 폴더에서 빠진 리소스 지우기, 한 작업에서 이미지 여러 개 고르기, DaemonSet. ArgoCD나 Flux가 관리하는 워크로드는 그 도구가 이미지를 되돌려 놓으니 이 방식으로 배포하지 마세요.
 
 ### 최소 권한
 
@@ -240,6 +246,19 @@ rules:
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]                     # 작업 화면에서 파드 로그를 봐요. 빼면 로그만 안 보여요
+  # 선택: 저장소의 yaml을 적용하는 작업(매니페스트 적용)을 쓸 때만 필요해요. 이미지 버전만 바꾸는 작업이면 아래 네 묶음은 지우세요.
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps, services]
+    verbs: [get, create, patch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, create, patch]
+  - apiGroups: [networking.k8s.io, autoscaling]
+    resources: [ingresses, horizontalpodautoscalers]
+    verbs: [get, create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -1,7 +1,6 @@
 """One deploy to Kubernetes: set the container's image, then watch until every pod runs it (executor.execute calls `run`).
 
-Nothing but the image is changed. Applying manifests (yaml, kustomize, helm) would be another `run` with the same
-steps after it: `watch` only needs the workload.
+Nothing but the image is changed. Applying a folder of yaml is apply.py, which watches with the same `watch`.
 """
 
 from __future__ import annotations
@@ -27,6 +26,10 @@ class KubePlan(Plan):
     target: dict[str, Any] = field(default_factory=dict)  # Job.kube
     place: str = ""  # "shop · web"
     timeout: float = 300.0
+    # jobs that apply manifests (apply.py)
+    image: str = ""  # the job's image, without a tag
+    tag: str = ""
+    kept: dict[str, Any] | None = None  # going back: what the run of that version applied (Run.manifests)
 
 
 def minutes(sec: float) -> str:
@@ -103,10 +106,12 @@ def cannot(w: dict[str, Any], t: dict[str, Any], now: str | None) -> str:
     return ""
 
 
-async def watch(plan: KubePlan, out: Out, k: Kube, image: str) -> bool:
-    """Until every pod runs the image and is ready. Says what changed since the last look, and each pod's trouble once."""
-    t, track, name = plan.target, plan.track, plan.place
-    end, heard, shown = time.monotonic() + plan.timeout, time.monotonic(), ""
+async def watch(plan: KubePlan, out: Out, k: Kube, image: str, t: dict[str, Any] | None = None, before: set[str] | frozenset[str] = frozenset(),
+                end: float | None = None) -> bool:
+    """Until every pod runs the image and is ready. Says what changed since the last look, and each pod's trouble once.
+    `before`: a Deployment's pods that are being replaced, for when old and new have the same image."""
+    t, track, name = t or plan.target, plan.track, plan.place
+    end, heard, shown = end or time.monotonic() + plan.timeout, time.monotonic(), ""
     told: set[tuple[str, str]] = set()
     swept: set[str] = set()
     gone: dict[str, float] = {}  # pod: since when the registry says it has no such tag
@@ -129,8 +134,10 @@ async def watch(plan: KubePlan, out: Out, k: Kube, image: str) -> bool:
         heard, want = time.monotonic(), state.wanted(w)
         rev = (w.get("status") or {}).get("updateRevision", "")
         seen = int((w.get("status") or {}).get("observedGeneration") or 0) >= int(w["metadata"].get("generation") or 0)
-        new = [p for p in pods if p["state"] != "leaving" and (p["revision"] == rev if t["kind"] == "StatefulSet" else p["image"] == image)]
+        new = [p for p in pods if p["state"] != "leaving" and (p["revision"] == rev if t["kind"] == "StatefulSet" else p["image"] == image and p["name"] not in before)]
         old = [p for p in pods if p not in new and p["state"] != "leaving"]
+        if not seen:  # which pods are new isn't settled yet: a broken one may be from before
+            new = []
         if seen:
             line = f"준비된 파드 {sum(p['ready'] for p in new)}/{want}" + (f" · 이전 버전 {len(old)}개 남음" if old else "")
             if line != shown:

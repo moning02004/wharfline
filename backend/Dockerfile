@@ -9,6 +9,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
+# kustomize, for jobs that apply a kustomize folder to a Kubernetes cluster
+RUN python - <<'EOF'
+import hashlib, io, platform, tarfile, urllib.request
+arch, want = {"x86_64": ("amd64", "029a7f0f4e1932c52a0476cf02a0fd855c0bb85694b82c338fc648dcb53a819d"),
+              "aarch64": ("arm64", "0953ea3e476f66d6ddfcd911d750f5167b9365aa9491b2326398e289fef2c142")}[platform.machine()]
+raw = urllib.request.urlopen(f"https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.1/kustomize_v5.8.1_linux_{arch}.tar.gz", timeout=120).read()
+assert hashlib.sha256(raw).hexdigest() == want, "kustomize: checksum mismatch"
+tarfile.open(fileobj=io.BytesIO(raw)).extract("kustomize", "/usr/local/bin", filter="data")
+EOF
+RUN chmod 755 /usr/local/bin/kustomize
+
 WORKDIR /app
 
 COPY requirements.txt .

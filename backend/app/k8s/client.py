@@ -219,6 +219,18 @@ class Kube:
         body = {"spec": {"template": {"spec": {"containers": [{"name": t["container"], "image": image}]}}}}  # merged by container name
         return self.call("PATCH", self.workload_path(t["namespace"], t["kind"], t["name"]), body, "application/strategic-merge-patch+json")
 
+    def object_path(self, o: dict[str, Any]) -> str:
+        """Of an object from manifests.check: it has a namespace, and its kind is one of the known ones."""
+        from .manifests import ALLOWED
+
+        q, api = urllib.parse.quote, o["apiVersion"]
+        return f"{'/api' if api == 'v1' else '/apis'}/{api}/namespaces/{q(o['metadata']['namespace'], safe='')}/{ALLOWED[api, o['kind']]}/{q(o['metadata']['name'], safe='')}"
+
+    def apply(self, o: dict[str, Any], dry: bool = False) -> dict[str, Any]:
+        """Server-side apply: makes it or changes it, and what an earlier apply set but this one doesn't is taken off again."""
+        ask = "fieldManager=wharfline&force=true" + ("&dryRun=All" if dry else "")
+        return self.call("PATCH", f"{self.object_path(o)}?{ask}", o, "application/apply-patch+yaml")  # JSON is YAML
+
     def log(self, namespace: str, pod: str, container: str, lines: int, max_bytes: int, previous: bool = False) -> str:
         q = urllib.parse.quote
         ask = urllib.parse.urlencode({"container": container, "tailLines": lines, "limitBytes": max_bytes, "timestamps": "true", **({"previous": "true"} if previous else {})})

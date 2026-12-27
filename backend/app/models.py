@@ -401,14 +401,16 @@ class Job(Base):
     sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     # 배포 방식 (app/deployers.py): compose (servers; `inventory` and `targets`) | kubernetes (`kube`)
     deploy_kind: Mapped[str] = mapped_column(String(16), default="compose", server_default="compose")
-    # {cluster: id, namespace, kind: Deployment | StatefulSet, name, container, timeout: seconds}
+    # {cluster: id, namespace, kind: Deployment | StatefulSet, name, container, timeout: seconds}; and for a job that applies
+    # the yaml of a folder in `repo`: mode "manifest", path
     kube: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
     def to_dict(self) -> dict[str, Any]:
         r = self.playbook_repo
         if self.deploy_kind == "kubernetes":
-            playbook = {"repo": "", "kind": "kubernetes", "url": "", "branch": "-", "path": f"{self.kube['kind']} {self.kube['name']}"}
+            playbook = {"repo": self.repo or "", "kind": "kubernetes", "url": r.url if r else "", "branch": r.branch if r else "-",
+                        "path": f"{self.kube['path']} 폴더" if self.kube.get("mode") == "manifest" else f"{self.kube['kind']} {self.kube['name']}"}
         elif self.script is not None:
             playbook = {"repo": self.repo or "", "kind": "script", "url": r.url if r else "", "branch": r.branch if r else "",
                         "path": "Docker Compose" if self.compose else f"SSH 스크립트 · {len(self.script)}단계"}
@@ -499,6 +501,8 @@ class Run(Base):
     failure: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # What it deployed besides the images (app/ops/jobconfig.py): {files, env, setup, remote}
     config: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The yaml it applied to a cluster, for going back to it (app/k8s/apply.py): {commit, cluster, namespace, objects}. Never sent to the pages.
+    manifests: Mapped[dict[str, Any] | None] = mapped_column(JSONB, deferred=True)
     # The decision (ops_actions.id) that started it. Unique: one decision never makes two runs. No foreign key: decisions are
     # tidied away after half a year, runs stay.
     ops_action_id: Mapped[int | None] = mapped_column(Integer, unique=True)
