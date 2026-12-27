@@ -4,7 +4,7 @@ import { useApi, useApp } from "../lib/app";
 import { since, stamp } from "../lib/time";
 import { DemoChip } from "../components/FailureCard";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Banner, Button, Card, CardHeader, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Select, Switch, TableWrap } from "../components/ui";
+import { Banner, Button, Card, CardHeader, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Seg, Select, Switch, TableWrap } from "../components/ui";
 
 interface AiSettings {
   on: boolean;
@@ -187,8 +187,85 @@ function Settings() {
           연결한 AI는 토큰을 만든 사람의 역할만큼만 할 수 있어요. 운영 보호 작업은 Owner의 토큰이라도 항상 사람이 승인해야 배포돼요. 한 일은 모두 활동 기록에 "AI(토큰 이름)"으로 남아요.
         </p>
       </Card>
+      <Usage />
       {data.mcp && <Tokens />}
     </>
+  );
+}
+
+interface Used {
+  calls: number;
+  failed: number;
+  sent: number;
+  got: number;
+}
+interface UsageView {
+  demo: boolean;
+  features: (Used & { key: string; label: string })[];
+  total: Used;
+}
+const count = (n: number) => n.toLocaleString("ko-KR");
+
+/** How often Wharfline asked the AI, and the tokens that took. */
+function Usage() {
+  const [days, setDays] = useState<"7" | "30" | "90">("30");
+  const { data } = useApi<UsageView>(`/ai/usage?days=${days}`);
+  const row = (x: Used) => (
+    <>
+      <td className="text-right tabular-nums">
+        {count(x.calls)}
+        {x.failed > 0 && <span className="text-muted"> (실패 {count(x.failed)})</span>}
+      </td>
+      <td className="text-right tabular-nums">{count(x.sent)}</td>
+      <td className="text-right tabular-nums">{count(x.got)}</td>
+    </>
+  );
+  return (
+    <Card>
+      <CardHeader title="사용량" sub="Wharfline이 AI에게 물어본 횟수와 토큰(글자를 세는 단위)이에요. 토큰만큼 요금이 나와요.">
+        {data?.demo && <DemoChip />}
+        <Seg
+          value={days}
+          onChange={setDays}
+          options={[
+            { value: "7", label: "7일" },
+            { value: "30", label: "30일" },
+            { value: "90", label: "90일" },
+          ]}
+        />
+      </CardHeader>
+      {!data ? (
+        <Loading />
+      ) : data.total.calls === 0 ? (
+        <Empty>이 기간에는 AI에게 물어본 적이 없어요.</Empty>
+      ) : (
+        <TableWrap>
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>기능</th>
+                <th className="text-right!">물어본 횟수</th>
+                <th className="text-right!">보낸 토큰</th>
+                <th className="text-right!">받은 토큰</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.features.map((f) => (
+                <tr key={f.key}>
+                  <td>{f.label}</td>
+                  {row(f)}
+                </tr>
+              ))}
+              <tr className="font-semibold">
+                <td>합계</td>
+                {row(data.total)}
+              </tr>
+            </tbody>
+          </table>
+        </TableWrap>
+      )}
+      <p className="m-0 px-5 py-3 text-[12px] text-muted">실패한 요청의 토큰은 세지 못해요. 외부 AI 연결로 쓴 양은 그 AI의 계정에서 나가서 여기에 없어요. 정확한 요금은 Claude Console에서 확인해 주세요.</p>
+    </Card>
   );
 }
 

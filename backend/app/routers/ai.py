@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import authn
 from .. import models as m
 from .. import store as s
-from ..ai import advice, chat, explain, limit, provider, scrub, tokens, tools
+from ..ai import advice, chat, explain, limit, provider, scrub, tokens, tools, usage
 from ..ai.provider import DEFAULT_MODEL, PER_HOUR_MAX
 from ..db import get_db
 from ..deps import require, require_login, require_sudo, viewer
@@ -104,10 +104,17 @@ def test(body: TestIn, db: Session = Depends(get_db)):
         raise HTTPException(400, "API 키를 먼저 넣어 주세요.")
     db.commit()
     try:
-        provider.Claude(key, model).test()
+        provider.Claude(key, model, used=usage.record).test()
     except provider.AiError as e:
         raise HTTPException(400, str(e)) from e
     return {"ok": True, "demo": False}
+
+
+@router.get("/usage", dependencies=[Depends(require("admin"))])
+def used(days: Literal["7", "30", "90"] = "30", db: Session = Depends(get_db)):
+    """How often the AI was asked and how many tokens that took, by feature."""
+    ai = provider.current(db)
+    return usage.view(db, int(days), bool(ai and ai.demo))
 
 
 # ---------- why it failed ----------

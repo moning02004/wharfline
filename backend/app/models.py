@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary, Sequence, String, Table, Text, UniqueConstraint, event, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary, Sequence, String, Table, Text, UniqueConstraint, event, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -778,6 +778,20 @@ class OpsAdvice(Base):
     tell: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # the failed run's own message waits for it
     created_at: Mapped[float] = mapped_column(Float)
     asked_at: Mapped[float | None] = mapped_column(Float, index=True)  # None: the AI wasn't asked
+
+
+class AiUsage(Base):
+    """How much the AI was used on a day (app/ai/usage.py). Numbers only."""
+
+    __tablename__ = "ai_usage"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    feature: Mapped[str] = mapped_column(String(16), primary_key=True)  # explain | advice | chat | test
+    model: Mapped[str] = mapped_column(String(64), primary_key=True)
+    demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    calls: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    failed: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    sent: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))  # tokens the AI read
+    got: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))  # tokens it wrote
 
 
 class ApiToken(Base):

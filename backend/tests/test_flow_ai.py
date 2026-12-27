@@ -161,6 +161,38 @@ def test_a_problem_gets_the_same_card(client, job):
         db.commit()
 
 
+# ---------- usage ----------
+
+def test_usage_by_feature_and_who_sees_it(client, job, login, monkeypatch):
+    from datetime import date, timedelta
+
+    from app import models as m
+    from app.ai import usage
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        db.query(m.AiUsage).delete()
+        db.add(m.AiUsage(day=date.today() - timedelta(days=7), feature="chat", model="claude-test", calls=5, sent=50, got=5))
+        db.commit()
+    usage.record("chat", "claude-test", 1000, 20)
+    usage.record("chat", "claude-test", 500, 10)
+    usage.record("chat", "claude-other", failed=True)
+    usage.record("explain", "예시", 9, 9, demo=True)
+    login(OWNER)
+    r = client.get("/api/ai/usage?days=7").json()
+    assert r["total"] == {"calls": 3, "failed": 1, "sent": 1500, "got": 30} and r["demo"] is False
+    assert [f["key"] for f in r["features"] if f["calls"]] == ["chat"]
+    assert client.get("/api/ai/usage").json()["total"]["calls"] == 8 and client.get("/api/ai/usage?days=5").status_code == 422
+    # the demo's examples are counted apart
+    ai_settings(on=True)
+    monkeypatch.setenv("WHARFLINE_AI_DEMO", "1")
+    client.post("/api/ai/chat", json={"messages": [{"role": "user", "text": "안녕"}]})
+    r = client.get("/api/ai/usage").json()
+    assert r["demo"] is True and r["total"]["calls"] == 2
+    login(DEPLOYER)
+    assert client.get("/api/ai/usage").status_code == 403
+
+
 # ---------- the assistant ----------
 
 def say(client, text="되돌려 줘"):

@@ -40,6 +40,19 @@ def test_a_connection_test_is_one_small_question():
     assert not {"temperature", "top_p", "thinking", "tool_choice"} & set(body)
 
 
+def test_every_request_is_counted_also_one_that_fails():
+    said, seen = {"what": "a", "why": "b", "steps": ["c"], "sure": True}, []
+    body = message(text(json.dumps(said)))
+    body[1]["usage"] = {"input_tokens": 10, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 30, "output_tokens": 7}
+    ai, _ = claude(body, message(text("not json")), (529, {"type": "error", "error": {"type": "overloaded_error", "message": "x"}}))
+    ai.used = lambda *a, **kw: seen.append((a, kw))
+    ai.explain("s", "q")
+    for ask in (lambda: ai.explain("s", "q"), ai.test):
+        with pytest.raises(provider.AiError):
+            ask()
+    assert seen == [(("explain", "claude-opus-5-6", 240, 7), {}), (("explain", "claude-opus-5-6"), {"failed": True}), (("test", "claude-opus-5-6"), {"failed": True})]
+
+
 def test_haiku_has_no_fallback():
     ai, sent = claude(message(text("네")), model="claude-haiku-5-5")
     ai.test()
