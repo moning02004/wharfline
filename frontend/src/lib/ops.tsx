@@ -24,7 +24,14 @@ export function useRollbackRule() {
 export function RunTrigger({ run }: { run: Run }) {
   const { openLog } = useRun();
   const m = run.origin === "retry" || run.origin === "rollback" ? /^(.*)#(\d+)(.*)$/.exec(run.trigger) : null;
-  if (!m) return <>{run.trigger}</>;
+  const down = run.upMode === "down" && <span className="block text-[11.5px] text-warn">전부 내렸다가 다시 올리기</span>;
+  if (!m)
+    return (
+      <>
+        {run.trigger}
+        {down}
+      </>
+    );
   return (
     <>
       {m[1]}
@@ -39,6 +46,7 @@ export function RunTrigger({ run }: { run: Run }) {
         #{m[2]}
       </button>
       {m[3]}
+      {down}
     </>
   );
 }

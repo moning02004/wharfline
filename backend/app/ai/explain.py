@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import models as m
-from .. import repofiles, runner, verify
+from .. import composestate, repofiles, runner, verify
 from .. import store as s
 from ..ops import act
 from ..ops.failure import STEPS
@@ -89,6 +89,61 @@ VERIFY_CAUSES = [
     _c("verify_slow", r"동안 정상이 되지 않았어요",
        "새 버전을 올렸지만, 정해 둔 시간 안에 정상이 되지 않았어요.", "이전 버전으로 되돌린 뒤, 새 버전에서 바뀐 내용을 개발자에게 확인해 달라고 해 주세요."),
 ]
+
+# What a service that isn't up wrote before it died (app/composestate.py). `why` goes on after the service's name: "be가 …".
+SERVICE_CAUSES = [
+    _c("db_auth", r"password authentication failed|access denied for user|authentication failed.*(?:mongo|database)|SASL.*(?:auth|password)|\bNOAUTH\b|WRONGPASS|role .* does not exist|(?:unknown database|database .* does not exist)",
+       "데이터베이스에 로그인하지 못했어요. 데이터베이스의 사용자나 비밀번호, 데이터베이스 이름이 맞지 않는 것 같아요.", "데이터베이스 사용자와 비밀번호, 이름을 확인해 고친 뒤 다시 배포해 주세요.", "envs"),
+    _c("db_connect", r"(?:could not|cannot|can't|can not|unable to|failed to|error).{0,40}connect.{0,60}(?:database|\bdb\b|postgres|mysql|maria|mongo|redis|sql ?server|oracle)|connection to server at .* failed|can't reach database server"
+       r"|(?:ECONNREFUSED|ETIMEDOUT|connection refused|dial tcp|timed? ?out).*\b(?:5432|3306|27017|6379|1433|1521)\b|\b(?:5432|3306|27017|6379|1433|1521)\b.*(?:refused|timed? ?out)"
+       r"|(?:psycopg\d?|pymysql|mysql\.connector|asyncpg|sqlalchemy|django\.db).*(?:OperationalError|InterfaceError|CannotConnect)|OperationalError.*(?:connect|translate host|2003|2005)|could not translate host name"
+       r"|SequelizeConnection|PrismaClientInitializationError|unknown mysql server host|communications link failure|MongoNetworkError|MongoServerSelectionError|CannotGetJdbcConnection|HikariPool.*(?:exception|not available)|redis\.exceptions\.ConnectionError",
+       "데이터베이스에 연결하지 못했어요. 데이터베이스 주소가 틀렸거나, 데이터베이스가 꺼져 있거나 아직 준비되지 않았을 수 있어요.",
+       "데이터베이스 주소와 포트가 맞는지, 데이터베이스가 켜져 있는지 확인한 뒤 다시 배포해 주세요.", "envs"),
+    _c("port", r"port is already allocated|address already in use|EADDRINUSE|ports are not available|failed to bind (?:host )?port",
+       "쓰려는 포트(접속 번호)를 이미 다른 프로그램이 쓰고 있어서 켜지지 못했어요.", "같은 포트를 쓰는 다른 서비스를 끄거나, compose 파일의 포트를 바꾼 뒤 다시 배포해 주세요.", "job"),
+    _c("env_missing", r"KeyError: '[A-Z][A-Z0-9_]{2,}'|(?:environment|env) ?(?:variables?|vars?)?[^\n]{0,60}(?:missing|required|not set|not found|undefined|must be (?:set|defined|provided))|(?:missing|required|undefined)[^\n]{0,40}(?:environment|env\b)"
+       r"|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b[^\n]{0,30}(?:is not (?:set|defined)|is required|is missing|must be (?:set|defined|provided))|could not resolve placeholder",
+       "켜지는 데 필요한 환경 변수(설정값)를 찾지 못했어요.", "빠진 값을 환경 변수에 넣은 뒤 다시 배포해 주세요.", "envs"),
+    _c("memory", r"out of memory|OutOfMemoryError|heap out of memory|cannot allocate memory|MemoryError",
+       "메모리가 모자라서 꺼졌어요.", "서버의 메모리에 여유가 있는지 보고, 개발자에게 메모리 한도를 늘리거나 사용량을 줄여 달라고 해 주세요.", "inventory"),
+    _c("program", r"ModuleNotFoundError|ImportError|cannot find module|ERR_MODULE_NOT_FOUND|ClassNotFoundException|exec format error|exec: .*not found|executable file not found|no such file or directory",
+       "실행에 필요한 파일이나 프로그램을 찾지 못했어요. 이미지가 잘못 만들어졌거나, 켜는 명령이 틀렸을 수 있어요.", "이전 버전으로 되돌린 뒤, 개발자에게 이 줄을 보여 주세요."),
+    _c("name", r"no such host|name or service not known|temporary failure in name resolution|ENOTFOUND|EAI_AGAIN",
+       "연결하려는 곳의 주소를 찾지 못했어요. 주소가 틀렸거나, 그 서비스가 떠 있지 않을 수 있어요.", "환경 변수에 적은 주소를 확인한 뒤 다시 배포해 주세요.", "envs"),
+]
+NO_SERVICE_CAUSE = {
+    "unhealthy": ("켜져 있지만 “잘 켜졌나요?”라는 확인(헬스체크)에 제대로 답하지 못했어요.", "아래에서 이 서비스의 로그를 보고, 개발자에게 보여 주세요."),
+    "killed": ("강제로 꺼졌어요. 서버의 메모리가 모자랄 때 이런 일이 많아요.", "서버의 메모리에 여유가 있는지 확인하고, 개발자에게 이 로그를 보여 주세요."),
+    "start": ("시작하지 못했어요. 서버의 도커가 컨테이너를 켜 주지 않았어요.", "아래 줄에 적힌 이유를 개발자에게 보여 주세요."),
+    "": ("켜지자마자 꺼졌어요. 새 버전의 오류나 빠진 설정값 때문일 때가 많아요.", "아래에서 이 서비스의 로그를 보고, 개발자에게 보여 주세요."),
+}
+ERRORISH = re.compile(r"\b(?:error|exception|fatal|panic|traceback|failed|refused)\b", re.I)
+
+
+def service_cause(report: dict[str, Any] | None) -> tuple[Cause, str] | None:
+    """The cause a dead service's own words give, with its name, and the line that shows it."""
+    bad = composestate.bad_rows(report)
+    if not bad:
+        return None
+
+    def of(x: dict[str, Any]) -> tuple[Cause | None, str]:
+        if x.get("oom"):
+            return next(c for c in SERVICE_CAUSES if c.key == "memory"), ""
+        said = [re.sub(r"^\d{4}-\d\d-\d\dT\S+Z ", "", line) for line in "\n".join(x.get(k) or "" for k in ("log", "probe", "error")).splitlines()]
+        cause, line = find_cause(said, SERVICE_CAUSES)
+        return (cause, line) if cause else (None, next((v.strip() for v in reversed(said) if ERRORISH.search(v)), ""))
+
+    looked = [(x, *of(x)) for x in bad]
+    x, cause, line = next((y for y in looked if y[1]), looked[0])
+    if cause is None:
+        why, fix = NO_SERVICE_CAUSE["unhealthy" if x.get("health") == "unhealthy" else "start" if x.get("error") else "killed" if x["code"] == 137 else ""]
+        cause = Cause("service", ERRORISH, why, fix, "")
+    others = {y["service"] for y in bad} - {x["service"]}
+    more = f" {', '.join(sorted(others)[:3])}도 정상이 아니에요." if others else ""
+    name = x["service"]
+    return Cause(cause.key, cause.pattern, f"{name}{act.josa(name, '이', '가')} {cause.why}{more}", cause.fix, cause.to, cause.retry), line[:500]
+
 
 # What a deploy to Kubernetes says when it fails (app/k8s: state.py, rollout.py, client.py).
 KUBE_CAUSES = [
@@ -220,15 +275,23 @@ def run_card(db: Session, rec: m.Run, who: m.Member | None, scrub: Scrubber) -> 
     kube = bool(failure.get("cluster")) or (job is not None and job.deploy_kind == "kubernetes")
     checking = failure.get("step") == verify.STEP
     cause, line = find_cause(lines, KUBE_CAUSES if kube else VERIFY_CAUSES + CAUSES if checking else CAUSES)
+    report = None if kube else rec.services
+    if (own := service_cause(report)) and (checking or cause is None or cause.key in ("port", "health", "connection", "dns", "permission", "compose")):
+        cause, line = own[0], own[1] if s.can(who, "run") else ""  # a service's log is not for Viewers
+        if cause.to == "envs" and job is not None and not job.env:
+            cause = replace(cause, to="job")
     state = {**STATE, **(KUBE_STATE if kube else VERIFY_STATE if checking else {})}
     kind, step, hosts = failure.get("kind", ""), failure.get("step", ""), failure.get("hosts") or []
     where = f" “{STEPS.get(step, step)}” 단계에서" if step else ""
     on = f" ({', '.join(hosts[:3])}{f' 외 {len(hosts) - 3}대' if len(hosts) > 3 else ''})" if hosts else ""
     version = act.version(rec)
     what = f"{rec.job}에 {version}{act.josa(version)} 배포하다가{where} 실패했어요{on}. " if version != rec.job else f"{rec.job} 배포가{where} 실패했어요{on}. "
-    out: dict[str, Any] = {"run": rec.no, "what": what + state.get(kind, "어디까지 바뀌었는지는 기록에 없어요."),
+    after = state.get(kind, "어디까지 바뀌었는지는 기록에 없어요.")
+    if kind == "change" and (now := composestate.standing(report)):  # it was looked at: no need to say "please check"
+        after = f"{after} {now}" if checking else now
+    out: dict[str, Any] = {"run": rec.no, "what": what + after,
                            "why": cause.why if cause else NO_CAUSE, "fix": cause.fix if cause else "", "cause": cause.key if cause else None,
-                           "line": line, "kind": kind or None, "resolved": None, "actions": []}
+                           "line": line, "kind": kind or None, "resolved": None, "actions": [], "services": composestate.summary(report) if report else ""}
     newer = db.scalar(select(m.Run).where(m.Run.job_id == rec.job_id, m.Run.no > rec.no, m.Run.status == "ok").order_by(m.Run.no.desc()).limit(1))
     newer = newer or db.scalar(select(m.Run).where(m.Run.job_id == rec.job_id, m.Run.no > rec.no).order_by(m.Run.no.desc()).limit(1))
     if newer:  # this failure is no longer where things stand: nothing to try again from here
@@ -334,6 +397,8 @@ def question(db: Session, rec: m.Run, card: dict[str, Any], scrub: Scrubber) -> 
     """Everything that leaves for the AI about a run, secrets hidden."""
     job = db.get(m.Job, rec.job_id) if rec.job_id else None
     log, cut = excerpt(log_lines(db, rec))
+    if own := composestate.as_text(rec.services if rec.status == "bad" else None):
+        log += f"\n\n{own}"
     facts = [f"작업: {rec.job}", f"버전: {act.version(rec)}", f"단계: {', '.join(rec.steps or []) or '기록 없음'}", f"시작한 이유: {rec.trigger}",
              f"규칙으로 본 상태: {card['what']}", f"규칙으로 본 원인: {card['why']}",
              f"할 수 있는 버튼: {', '.join(a['label'] for a in card['actions']) or '없음'}"]

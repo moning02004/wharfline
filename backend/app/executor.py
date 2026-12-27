@@ -38,7 +38,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import agentproto, bundles, registryclient
+from . import agentproto, bundles, composestate, composeup, registryclient
 from . import verify as verifier
 from . import crypto
 from . import models as m
@@ -127,6 +127,11 @@ class Plan:
     trigger: str = ""
     job_id: str = ""
     verify: dict[str, Any] | None = None  # 배포 후 확인 (app/verify.py): the last step, after a successful deploy
+    watch: dict[str, Any] | None = None  # 올린 뒤 지켜보기, part of the same step (verify.watch_plan)
+    compose: dict[str, Any] | None = None  # the job, when its steps run docker compose: its services can be looked at (app/composestate.py)
+    app: str = ""  # the job's name as a folder or project name
+    up_mode: str | None = None  # replace | down (app/composeup.py)
+    t0: float = field(default_factory=time.time)  # when the run began
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
     pins: list[dict[str, Any]] = field(default_factory=list)
@@ -164,7 +169,7 @@ def script_steps(job: dict, has_env: bool, has_registry: bool) -> list[str]:
 
 
 def step_names(db: Session, job: dict) -> list[str]:
-    after = [verifier.STEP] if job.get("verify") else []
+    after = [verifier.STEP] if job.get("verify") or verifier.watch_plan(job) else []
     if job.get("script") is None:
         return PLAYBOOK_STEPS + after
     return script_steps(job, bool(job.get("env")), bool(_registry_rows(db, job))) + after
@@ -256,7 +261,7 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
     plan.job_id = job.get("id") or ""
     row = db.get(m.Job, plan.job_id) if plan.job_id else None
     plan.sites = [dict(x) for x in (row.sites if row else None) or []]
-    plan.verify = job.get("verify")
+    plan.verify, plan.watch, plan.app = job.get("verify"), verifier.watch_plan(job), s.app_slug(job["name"])
     plan.registries = [Registry(host=r.host, user=r.user, password=r.get_secret() or "") for r in _registry_rows(db, job)]
     plan.secrets += [r.password for r in plan.registries]
     plan.done_label = f"{job['image'].split('/')[-1]}:{tag}" if job.get("image") else runner.method_label(job)
@@ -270,6 +275,12 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
     if plan.kind == "script":
         row = db.get(m.Job, job["id"])
         plan.script = list(job["script"] or [])
+        if composeup.uses(plan.script):
+            plan.compose, plan.up_mode = job, composeup.mode_of(job, job.get("runMode"))
+            if plan.up_mode == "down":
+                if not composeup.can_down(plan.script):
+                    raise PlanError(composeup.CANNOT)
+                plan.script = composeup.with_down(plan.script)
         plan.files = [dict(f) for f in (row.files if row else None) or []]
         bad = bundles.image_line_problem(plan.files)
         if bad:
@@ -640,10 +651,10 @@ class Out:
         self.runner._emit(self.plan.no, {"t": "step", "i": i, "state": "run"})
         return i
 
-    def end(self, name: str, ok: bool = True) -> None:
+    def end(self, name: str, ok: bool = True, skipped: bool = False) -> None:
         i = self.cur
         d = f"{time.time() - self.t0:.1f}s"
-        self.runner._emit(self.plan.no, {"t": "step", "i": i, "state": "ok" if ok else "bad", "d": d})
+        self.runner._emit(self.plan.no, {"t": "step", "i": i, "state": "skip" if skipped else "ok" if ok else "bad", "d": "" if skipped else d})
         if not ok:
             self.plan.track.at(name)
             self.failed = True
@@ -890,8 +901,9 @@ async def execute(plan: Plan) -> None:
         else:
             out.end("준비")
             ok = await (plan.deploy(plan, out) if plan.deploy else _run_playbook(plan, out, tmp) if plan.kind == "playbook" else _run_script(plan, out))
-            if ok and plan.verify:
+            if ok and (plan.verify or plan.watch):
                 ok = await verifier.run(plan, out)
+            runner.live[plan.no]["services"] = await composestate.collect(plan, out, failed=not ok)
             status = "ok" if ok else "bad"
     except asyncio.CancelledError:
         status = "cancel"
@@ -1237,7 +1249,7 @@ async def _run_playbook(plan: Plan, out: Out, tmp: Path) -> bool:
 
 
 def done_line(plan: Plan, servers: int) -> str:
-    if plan.verify:  # not a success yet
+    if plan.verify or plan.watch:  # not a success yet
         return f"✔ {plan.done_label} · 서버 {servers}대에 올렸어요. 이제 잘 떴는지 확인해요"
     return f"✔ 배포 성공 · {plan.done_label} · 서버 {servers}대"
 
@@ -1434,13 +1446,13 @@ async def _run_script(plan: Plan, out: Out) -> bool:
                     if t.name in conns:
                         out.line("y", f"skipping: [{t.name}] 앞 단계가 실패했어요")
                         bump(t, "skipped")
-                out.end(st["name"], True)
+                out.end(st["name"], skipped=True)  # never ran: not a green check
                 continue
             header(st["name"], st["name"])
-            for cmd in [c for c in st["run"].splitlines() if c.strip()][:6]:
+            for cmd in [c for c in st.get("show", st["run"]).splitlines() if c.strip()][:6]:
                 out.line("", f"$ {cmd}")
             body = ((f"export DOCKER_CONFIG={docker}\n" if docker else "") + docker_lock(st["run"])
-                    + script_text(plan.variables, st["run"]))
+                    + script_text(plan.variables, st.get("pre", "") + st["run"]))
 
             async def step(t, conn, body=body):
                 rc = await conn.run(out, SHELL, stdin=body)

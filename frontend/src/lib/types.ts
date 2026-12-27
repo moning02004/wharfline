@@ -300,6 +300,12 @@ export interface Job {
   hookHold?: { paused?: { reason: string; at: number }; blocked?: string[] } | null;
   /** 배포 후 확인; null: off. */
   verify?: JobVerify | null;
+  /** Its steps run docker compose; `canDown`: everything can be taken down first. */
+  usesCompose?: boolean;
+  canDown?: boolean;
+  upMode?: UpMode;
+  /** 올린 뒤 지켜보기 in seconds; 0: off, null: the default. */
+  watch?: number | null;
   last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null };
   inventoryHostCount: number;
   targetLabel: string;
@@ -327,6 +333,40 @@ export interface Job {
   composePath: string | null;
 }
 
+/** 배포 방식 of a docker compose job: replace what changed, or take everything down first. */
+export type UpMode = "replace" | "down";
+
+/** One container of a compose job (app/composestate.py). */
+export interface ComposeService {
+  name: string;
+  service: string;
+  /** done: ended well by itself; old: not part of this deploy. */
+  state: "ok" | "done" | "wait" | "bad" | "old";
+  text: string;
+  image: string;
+  restarts: number;
+  health: string;
+  startedAt?: number;
+  /** Made by the deploy; false: it was there before and is still the same one. */
+  fresh?: boolean;
+  /** Docker's own words when it could not start. */
+  error?: string;
+  /** What the health check said last. */
+  probe?: string;
+  log?: string;
+  cut?: boolean;
+  /** There is a log, but not for this member. */
+  hidden?: boolean;
+}
+/** GET /runs/{no}/services: each service as the deploy left it. */
+export interface RunServices {
+  at: number;
+  /** The deploy got as far as changing the servers. */
+  changed: boolean;
+  summary: string;
+  servers: { host: string; note: string; services: ComposeService[]; missing: string[] }[];
+}
+
 export type JobVerify = { kind: "http"; url: string; status: number; timeout: number } | { kind: "health"; timeout: number };
 
 /** 배포 전 확인 (POST /jobs/{id}/preflight): what a deploy would change and whether it can work. */
@@ -349,6 +389,8 @@ export interface Preflight {
     also: string[];
     approval: { needed: boolean; protected: boolean; text: string };
     verify: JobVerify | null;
+    /** Seconds the containers are watched after going up; 0: not. */
+    watch: number;
   };
   checks: PreflightCheck[];
   blocked: boolean;
@@ -499,6 +541,8 @@ export interface Run {
   decidedBy: string | null;
   decidedByName: string | null;
   decidedAt: string | null;
+  /** 배포 방식 of a docker compose job in this run; null: no compose, or not recorded. */
+  upMode?: UpMode | null;
   /** What started it (null for runs from before this was kept). */
   origin?: "manual" | "auto" | "retry" | "rollback" | null;
   /** Why it failed (app/ops/failure.py) */
@@ -506,7 +550,7 @@ export interface Run {
 }
 
 export type RunEvent =
-  | { t: "step"; i: number; state: "run" | "ok" | "bad"; d?: string }
+  | { t: "step"; i: number; state: "run" | "ok" | "bad" | "skip"; d?: string }
   | { t: "line"; c: string; text: string; ts: string }
   | { t: "done"; status: Status; duration: string }
   | { t: "cancel" };

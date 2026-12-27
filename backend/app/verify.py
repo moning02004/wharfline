@@ -5,6 +5,8 @@
 
 Each server the run deployed to checks itself, through its agent and as the job's account: an address like 127.0.0.1
 means that server, and Wharfline itself never opens the address. It is the run's last step, after the domains are linked.
+A job that runs docker compose is also watched for a while (app/composestate.py), asked for or not: `up -d` is content once a
+container has started, even when it dies right after.
 When it doesn't come good in time the run fails as `change` (ops/failure.py), which the 자동 대응 rules then take up.
 A server that can't look (no curl, no such container) is `config`: nothing is known to be wrong with the new version.
 """
@@ -18,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel
+
+from . import composestate, composeup
 
 if TYPE_CHECKING:
     from .executor import Out, Plan
@@ -137,6 +141,19 @@ exit 1
 """
 
 
+def watch_text(w: dict[str, Any]) -> str:
+    return f"올린 컨테이너가 꺼지거나 자꾸 다시 시작되지 않는지 {w['min']}초 동안 지켜봐요" + (f" (정상이 될 때까지 최대 {w['max']}초)" if w["strict"] else "")
+
+
+def watch_plan(job: dict[str, Any]) -> dict[str, Any] | None:
+    """How a run of this job is watched: at least `min` seconds, at most `max`. `strict`: someone asked that it be healthy by then."""
+    v, seconds = job.get("verify"), composestate.watch_seconds(job)
+    strict = bool(v and v["kind"] == "health") and composeup.uses(job.get("script"))
+    if not seconds and not strict:
+        return None
+    return {"min": seconds, "max": max(seconds, v["timeout"]) if strict else seconds + composestate.GRACE, "strict": strict}
+
+
 def script(v: dict[str, Any], folder: str, app: str) -> str:
     q = shlex.quote
     head = [MARK, f"T={int(v['timeout'])}", "END=$(( $(date +%s) + T ))"]
@@ -153,11 +170,25 @@ async def run(plan: Plan, out: Out) -> bool:
     v, app = plan.verify, s.app_slug(plan.job_name)
     out.start(STEP)
     out.line("h", f"TASK [{STEP}] " + "*" * 24)
-    out.line("", text(v))
-    body = script(v, plan.service_path or f"/srv/{app}", app)
+    if plan.watch:
+        out.line("", watch_text(plan.watch))
+        if v and v["kind"] == "health":
+            v = None  # the watch looks at the same containers, and waits as long
+    if v:
+        out.line("", text(v))
+    body = script(v, plan.service_path or f"/srv/{app}", app) if v else ""
     track = plan.track
 
     async def one(t: executor.Target) -> bool:
+        if plan.watch:
+            how = await composestate.watch(plan, out, t)
+            if how == "bad" or (how != "ok" and plan.watch["strict"]):
+                out.line("r", f"failed: [{t.name}]" + ("" if how == "bad" else " 확인할 수 없었어요"))
+                (track.failed if how == "bad" else track.lost if how == "lost" else track.unseen).add(t.name)
+                return False
+            if not v:  # nobody asked for a check: a server that can't look doesn't fail the deploy
+                out.line("g" if how == "ok" else "y", f"ok: [{t.name}]" + ("" if how == "ok" else " 새 버전은 올렸지만, 컨테이너가 계속 떠 있는지는 보지 못했어요"))
+                return True
         try:
             rc = await executor.AgentConn(t).run(out, executor.SHELL, stdin=body, timeout=v["timeout"] + 60)
         except (executor.AgentError, ValueError) as e:
@@ -185,10 +216,12 @@ async def run(plan: Plan, out: Out) -> bool:
 
 def simulated_step(job: dict[str, Any], failed: bool, hosts: list[str]) -> dict[str, Any]:
     """The step in a played back run (tests, demos). An address that ends in /fail never answers."""
-    v = job["verify"]
-    lines = [("h", f"TASK [{STEP}] " + "*" * 24), ("", text(v))]
+    v, w = job.get("verify"), watch_plan(job)
+    if w and v and v["kind"] == "health":
+        v = None
+    lines = [("h", f"TASK [{STEP}] " + "*" * 24), *([("", watch_text(w))] if w else []), *([("", text(v))] if v else [])]
     if failed:
         return {"name": STEP, "lines": [*lines, ("y", "앞 단계가 실패해서 확인하지 않았어요")]}
-    bad = v["kind"] == "http" and v["url"].endswith("/fail")
+    bad = bool(v) and v["kind"] == "http" and v["url"].endswith("/fail")
     lines += [("r" if bad else "g", f"{'failed' if bad else 'ok'}: [{h}]") for h in hosts]
     return {"name": STEP, "lines": lines, **({"fail": True} if bad else {})}

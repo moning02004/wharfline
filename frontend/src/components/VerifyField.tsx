@@ -11,6 +11,45 @@ export interface VerifyDraft {
   timeout: string;
 }
 const DEFAULT_WAIT = { http: 60, health: 120 };
+/** Also in backend/app/composestate.py (WATCH). */
+export const DEFAULT_WATCH = 30;
+
+/** 올린 뒤 지켜보기 as it is typed; "0" is off, "" the default. */
+export const watchError = (t: string) => (t && +t > 600 ? "올린 뒤 지켜보는 시간은 600초까지 정할 수 있어요." : "");
+
+/** Part of 배포 후 확인 for docker compose jobs: `up -d` is content once a container has started. */
+export function WatchField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const on = value !== "0";
+  return (
+    <div>
+      <div className="flex items-start gap-3 px-3.5 py-2.5">
+        <div className="flex-1 min-w-0 text-[13px]">
+          <div className="font-medium">
+            <Term k="watch" />
+          </div>
+          <div className="text-[12px] text-muted mt-px break-keep">새 버전을 올린 뒤 꺼지거나 자꾸 다시 시작되는 서비스가 있는지 봐요. 있으면 배포를 실패로 끝내고 그 서비스의 로그를 보여 줘요.</div>
+        </div>
+        <span className="pt-0.5">
+          <Switch checked={on} onChange={(v) => onChange(v ? "" : "0")} label="올린 뒤 지켜보기" />
+        </span>
+      </div>
+      {on && (
+        <div className="flex items-center gap-2 px-3.5 pb-3 text-[12px] text-muted">
+          <Input
+            mono
+            inputMode="numeric"
+            aria-label="지켜보는 시간(초)"
+            className="!w-[90px]"
+            value={value}
+            placeholder={String(DEFAULT_WATCH)}
+            onChange={(e) => onChange(e.target.value.replace(/\D/g, "").replace(/^0+(?=.)/, "").slice(0, 3))}
+          />
+          초 동안 지켜봐요. 켜지는 데 오래 걸리는 서비스가 있으면 늘려 주세요. 비우면 {DEFAULT_WATCH}초예요.
+        </div>
+      )}
+    </div>
+  );
+}
 
 export const verifyDraft = (v?: JobVerify | null): VerifyDraft => ({
   on: !!v,

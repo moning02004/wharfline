@@ -120,6 +120,11 @@ export function PreflightPanel({ data, error, rollback, kube, onRetry }: { kube?
               <Row label="승인" k="protected">
                 <span className={c.approval.needed ? "font-semibold" : undefined}>{c.approval.text}</span>
               </Row>
+              {c.watch > 0 && (
+                <Row label="올린 뒤" k="watch">
+                  서비스가 꺼지지 않는지 {c.watch}초 동안 지켜봐요
+                </Row>
+              )}
               {c.verify && (
                 <Row label="끝난 뒤" k="verify">
                   <span className="break-all">{verifyText(c.verify)} 확인해요</span>

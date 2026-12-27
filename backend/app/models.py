@@ -16,7 +16,7 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateT
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from . import crypto
+from . import composeup, crypto
 from .db import Base
 from .ops import report
 
@@ -401,6 +401,10 @@ class Job(Base):
     sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     # 배포 후 확인 (app/verify.py): {kind: http, url, status, timeout} or {kind: health, timeout}; None: off
     verify: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # 내리고 올릴지 (app/composeup.py): "down" takes everything down before `docker compose up`; None: replace what changed
+    up_mode: Mapped[str | None] = mapped_column(String(16))
+    # 올린 뒤 지켜보기 (app/composestate.py): seconds the containers are watched after a compose deploy, 0: off; None: the default
+    watch: Mapped[int | None] = mapped_column(Integer)
     # 배포 방식 (app/deployers.py): compose (servers; `inventory` and `targets`) | kubernetes (`kube`)
     deploy_kind: Mapped[str] = mapped_column(String(16), default="compose", server_default="compose")
     # {cluster: id, namespace, kind: Deployment | StatefulSet, name, container, timeout: seconds}; and for a job that applies
@@ -442,7 +446,10 @@ class Job(Base):
                 "sites": [{"domain": x["domain"], "target": x["target"]} for x in self.sites or [] if not x.get("gone")],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
-                "createdBy": self.created_by, "hookHold": self.hook_hold, "verify": self.verify}
+                "createdBy": self.created_by, "hookHold": self.hook_hold, "verify": self.verify,
+                # A job that runs docker compose: how it goes up, whether it can go down first, and how long it is watched (0: off).
+                "usesCompose": composeup.uses(self.script), "canDown": composeup.can_down(self.script), "upMode": self.up_mode or "replace",
+                "watch": self.watch}
 
 
 def _image_refs(extras: list[dict[str, str]] | None) -> list[str]:
@@ -508,12 +515,16 @@ class Run(Base):
     # The decision (ops_actions.id) that started it. Unique: one decision never makes two runs. No foreign key: decisions are
     # tidied away after half a year, runs stay.
     ops_action_id: Mapped[int | None] = mapped_column(Integer, unique=True)
+    # replace | down: how a docker compose job goes up in this run (app/composeup.py); None: no compose, or from before this was kept
+    up_mode: Mapped[str | None] = mapped_column(String(16))
+    # What became of each service, with the end of its log after a failure (app/composestate.py). Logs only for members who may run.
+    services: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
 
     def to_dict(self) -> dict[str, Any]:
         d = {"no": self.no, "job": self.job, "jobId": self.job_id, "target": self.target, "tag": self.tag,
              "status": self.status, "by": self.by, "trigger": self.trigger, "time": self.time, "at": self.started_at, "duration": self.duration,
              "requestedBy": self.requested_by, "decidedBy": self.decided_by, "extraTags": self.extra_tags or {}, "filesVer": self.files_ver,
-             "buildId": self.build_id, "origin": self.origin, "failure": self.failure, "opsActionId": self.ops_action_id,
+             "buildId": self.build_id, "origin": self.origin, "failure": self.failure, "opsActionId": self.ops_action_id, "upMode": self.up_mode,
              "decidedAt": self.decided_at.isoformat() if self.decided_at else None}
         if self.steps:
             d["steps"] = self.steps

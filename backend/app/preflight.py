@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import deployers, executor, registryclient, runner, services
+from . import composestate, deployers, executor, registryclient, runner, services
 from . import models as m
 from . import store as s
 from .agenthub import HUB
@@ -303,4 +303,4 @@ def changes(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[st
     return {"versions": rows, "servers": [h.name for h in hosts if not out_of_reach(h, user)], "inventory": job.inventory, "kube": kube, "env": env_change(db, job, then, now), "also": also,
             "approval": {"needed": asks, "protected": job.protected,
                          "text": "Owner나 Admin이 승인하면 시작돼요" if asks else "운영 보호 작업이에요. 승인 권한이 있어서 바로 시작돼요" if job.protected else "승인 없이 바로 시작돼요"},
-            "verify": job.verify}
+            "verify": job.verify, "watch": composestate.watch_seconds(j)}

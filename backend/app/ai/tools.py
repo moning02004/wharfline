@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import deployers, preflight, runner
+from .. import composestate, deployers, preflight, runner
 from .. import models as m
 from .. import store as s
 from ..ops import act, rules
@@ -182,7 +182,8 @@ def list_events(db: Session, who: m.Member, a: NoArgs, hide: scrub.Scrubber) -> 
 def get_run_log(db: Session, who: m.Member, a: LogArgs, hide: scrub.Scrubber) -> Any:
     rec = deploy.seen_run(db, a.run_no, who)
     # Hidden over the whole log, not line by line: a key can span lines.
-    lines = hide.text("\n".join(explain.log_lines(db, rec))).splitlines()
+    own = composestate.as_text(rec.services if rec.status == "bad" and s.can(who, "run") else None)  # an app's own log: not for Viewers
+    lines = hide.text("\n".join([*explain.log_lines(db, rec), *([own] if own else [])])).splitlines()
     text, cut = explain.excerpt(lines, a.lines, 60000)
     return {**run_row(rec), "omitted_lines": cut, "log": text}
 

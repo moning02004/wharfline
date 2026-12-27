@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
-from . import crypto
+from . import composestate, composeup, crypto
 from . import models as m
 from . import store as s
 
@@ -112,7 +112,8 @@ def run_event(rec: m.Run, event: str) -> dict[str, Any]:
     """What a message needs to know about a run."""
     return {"event": event, "no": rec.no, "job": rec.job, "tag": rec.tag, "extra": dict(rec.extra_tags or {}),
             "duration": rec.duration, "trigger": rec.trigger, "by": None if rec.by == "시스템" else rec.by,
-            "target": rec.target, "origin": rec.origin, "failure": rec.failure}
+            "target": rec.target, "origin": rec.origin, "failure": rec.failure, "down": rec.up_mode == "down",
+            "services": composestate.summary(rec.services) if event == "bad" and composestate.bad_rows(rec.services) else ""}
 
 
 def run_url(base: str, no: int) -> str:
@@ -140,6 +141,10 @@ def message(ev: dict[str, Any], base: str) -> dict[str, Any]:
     if ev.get("by"):
         meta.append(ev["by"])
     lines.append(" · ".join(meta))
+    if ev.get("services"):
+        lines.append(f"서비스: {ev['services']}")
+    if e == "approval" and ev.get("down"):
+        lines.append(f"배포 방식: {composeup.LABELS['down']} (잠깐 서비스가 멈춰요)")
     if e == "approval":
         lines.append("Owner나 Admin의 승인이 필요해요.")
     return {"title": title, "lines": lines, "url": run_url(base, ev["no"]), "linkText": f"실행 #{ev['no']} 보기" if ev["no"] else "실행 기록 보기"}

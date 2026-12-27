@@ -21,7 +21,8 @@ import { claudeSetupPrompt } from "../lib/claudeSetup";
 import { HostTable, TargetCell, countDeployable } from "../components/Targets";
 import { NextStep } from "../components/NextStep";
 import { Term } from "../components/Term";
-import { verifyText } from "../components/VerifyField";
+import { ServicesCard, UP_MODES } from "../components/ComposeServices";
+import { DEFAULT_WATCH, verifyText } from "../components/VerifyField";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
 
 /** Two long versions side by side (1.27.3-alpine, 1.27.4-alpine) would push 배포하기 out of the table. */
@@ -677,6 +678,7 @@ export function JobDetail() {
                 j.kube
                   ? [<Term k="workload" />, <span>{j.kube.kind} {j.kube.name} <span className="text-faint">· 컨테이너 {j.kube.container} · 제한 시간 {Math.round(j.kube.timeout / 6) / 10}분</span></span>, "!whitespace-normal"]
                   : [<Term k="agent">서버</Term>, <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
+                ...(j.usesCompose ? ([[<Term k="upMode" />, UP_MODES[j.upMode ?? "replace"].label]] as [React.ReactNode, React.ReactNode][]) : []),
                 ...(j.servicePath ? ([["배포 폴더", <span className="font-mono text-[12.5px]">{j.servicePath}</span>]] as [string, React.ReactNode][]) : []),
                 ...(j.filesVer
                   ? ([
@@ -740,6 +742,7 @@ export function JobDetail() {
                   ),
                   "!whitespace-normal",
                 ],
+                ...(j.usesCompose ? ([[<Term k="watch">지켜보기</Term>, j.watch === 0 ? <span className="text-muted">꺼짐</span> : `올린 뒤 ${j.watch ?? DEFAULT_WATCH}초 동안 서비스가 꺼지지 않는지`, "!whitespace-normal"]] as [React.ReactNode, React.ReactNode, string][]) : []),
                 ...(j.kube ? [] : ([[<Term k="verify" />, j.verify ? <span className="break-all">{verifyText(j.verify)}</span> : <span className="text-muted">꺼짐</span>, "!whitespace-normal"]] as [React.ReactNode, React.ReactNode, string][])),
                 [<Term k="protected">안전장치</Term>, [j.protected && "운영 보호", j.rollback && `실패 시 되돌리기${rollbackRule.suffix}`].filter(Boolean).join(" · ") || "없음"],
                 [
@@ -756,6 +759,7 @@ export function JobDetail() {
 
       {j.kube?.mode === "manifest" && <ManifestCard job={j} />}
       {j.kube && <PodCard job={j} />}
+      {j.usesCompose && <ServicesCard job={j} />}
       <ImageBuilds job={j} />
       {(j.buildRepos?.length ?? 0) > 0 && <ClaudeSetupCard />}
 

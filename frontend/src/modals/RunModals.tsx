@@ -3,16 +3,18 @@ import { hostState } from "../components/Targets";
 import { ApiError, api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { useRollbackRule } from "../lib/ops";
-import type { Build, Job, KubeTarget, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
+import type { Build, Job, KubeTarget, RepoCheck, RunDetail, RunEvent, RunServices, Status, UpMode } from "../lib/types";
 import { PreflightPanel, usePreflight } from "../components/Preflight";
 import { stepLabel, toTag } from "../lib/steps";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
+import { ServicesPanel, UP_MODES, UpModeField } from "../components/ComposeServices";
 import { FailureCard } from "../components/FailureCard";
 import { Icon } from "../components/Icon";
+import { Term } from "../components/Term";
 import { EnvLink } from "./EnvModals";
 import { FileHistoryModal } from "./FileHistoryModal";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
-import { Check, Button, Chip, Input, KV, Select, StatusPill, cx } from "../components/ui";
+import { Check, Button, Chip, Input, KV, Seg, Select, StatusPill, cx } from "../components/ui";
 
 /** Same rule as the server's TAG_RE. */
 const TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
@@ -199,6 +201,7 @@ function ConfirmRun({
   const [customExtra, setCustomExtra] = useState<Record<string, boolean>>({});
   const extraOk = Object.values(extraTags).every((t) => t === "latest" || TAG_RE.test(t));
   const [busy, setBusy] = useState(false);
+  const [upMode, setUpMode] = useState<UpMode>(job.upMode ?? "replace"); // for this run only
 
   // Latest CI build of every tracked image ("" = the main image), polled while any runs,
   // so a deploy can wait for the fresh tags.
@@ -259,6 +262,7 @@ function ConfirmRun({
     try {
       const r = await api.post<{ no: number; status: string; after?: number }>(`/jobs/${job.id}/runs`, {
         tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && useTag === opt.tag, repoDigest: repoCheck?.digest ?? "",
+        ...(job.canDown ? { upMode } : {}),
       });
       if (r.status === "approval") onRequested();
       else {
@@ -537,6 +541,15 @@ function ConfirmRun({
             onSeen={(v) => setSeenRepo(v && repoCheck ? repoCheck.digest : "")}
             onRetry={loadRepo}
           />
+        )}
+        {job.canDown && (
+          <section className="flex flex-col gap-2">
+            <h4 className="m-0 text-[12px] font-semibold text-muted">
+              <Term k="upMode">이번 배포 방식</Term>
+              {needsApproval && <span className="font-medium"> · 승인하는 사람에게도 보여요</span>}
+            </h4>
+            <UpModeField value={upMode} onChange={setUpMode} usual={job.upMode ?? "replace"} />
+          </section>
         )}
         <PreflightPanel kube={!!job.kube} data={look.data} error={look.error} rollback={opt.rollback} onRetry={look.reload} />
         <details className="group">
@@ -840,7 +853,7 @@ function BuildPanel({ build, selected, waiting, onUseTag, onWait }: { build: Bui
 
 /* ---------- live log ---------- */
 
-type StepState = "" | "run" | "ok" | "bad";
+type StepState = "" | "run" | "ok" | "bad" | "skip";
 const LINE_COLORS: Record<string, string> = {
   h: "text-[#a5b4fc] font-medium",
   g: "text-[#6ee7a8]",
@@ -991,6 +1004,27 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
     if (!finished) return;
     api.get<Artifact[]>(`/runs/${no}/artifacts`).then(setArtifacts, () => setArtifacts([]));
   }, [finished, no]);
+  const [services, setServices] = useState<RunServices | null>(null);
+  const [tab, setTab] = useState<"services" | "log">("log");
+  useEffect(() => {
+    if (!finished || !run?.upMode) return;
+    let left = 4;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () =>
+      api.get<RunServices | null>(`/runs/${no}/services`).then(
+        (r) => {
+          if (!r && run.live && left-- > 0) timer = setTimeout(load, 700); // it has only just ended: being saved
+          setServices(r);
+          if (r && status === "bad") setTab("services"); // what is down says more than the deploy's own log
+        },
+        () => setServices(null),
+      );
+    load();
+    return () => clearTimeout(timer);
+  }, [finished, no, run?.upMode, run?.live, status]);
+  useEffect(() => {
+    if (tab === "log" && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; // it had no height while hidden
+  }, [tab]);
   const waiting = run?.status === "approval";
   const queued = run?.status === "queued";
   const short = run?.image?.split("/").pop();
@@ -1021,7 +1055,8 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                   {v}:{t}
                 </span>
               ))}{" "}
-              {run.method && <>· {run.method} </>}· {run.inventory} / {run.target}
+              {run.method && <>· {run.method} </>}
+              {run.upMode && <>· {run.upMode === "down" ? <strong className="font-semibold text-warn">{UP_MODES.down.label}</strong> : UP_MODES.replace.label} </>}· {run.inventory} / {run.target}
               {run.filesVer ? (
                 <>
                   {" · "}
@@ -1064,7 +1099,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                 key={i}
                 className={cx(
                   "flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] font-medium whitespace-nowrap transition-all duration-300",
-                  st === "" && "text-faint",
+                  (st === "" || st === "skip") && "text-faint",
                   st === "run" && "text-fg bg-surface-2",
                   (st === "ok" || st === "bad") && "text-fg",
                 )}
@@ -1072,7 +1107,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                 <span
                   className={cx(
                     "size-4 rounded-full grid place-items-center flex-none border-[1.5px] transition-colors",
-                    st === "" && "border-line-strong",
+                    (st === "" || st === "skip") && "border-line-strong",
                     st === "run" && "border-accent border-t-transparent animate-spin",
                     st === "ok" && "bg-ok border-ok text-white",
                     st === "bad" && "bg-bad border-bad text-white",
@@ -1082,15 +1117,30 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                   {st === "bad" && <Icon name="x" className="size-2.5" strokeWidth={3} />}
                 </span>
                 <span title={name}>{stepLabel(name)}</span>
-                <span className="ml-auto text-[11.5px] text-faint tabular-nums font-normal max-md:hidden">{steps[i]?.d}</span>
+                <span className="ml-auto text-[11.5px] text-faint tabular-nums font-normal max-md:hidden">{st === "skip" ? "안 했어요" : steps[i]?.d}</span>
               </div>
             );
           })}
         </div>
-        <div ref={logRef} aria-live="polite" className="bg-log-bg text-log-fg font-mono text-[12.5px] leading-[1.7] px-5 py-4 overflow-auto scroll-soft min-w-0 md:rounded-br-none">
+        <div className="flex flex-col min-w-0 min-h-0">
+        {services && (
+          <div className="flex-none px-5 py-2 border-b border-line">
+            <Seg
+              options={[
+                { value: "services", label: "서비스 상태와 로그" },
+                { value: "log", label: "배포 과정" },
+              ]}
+              value={tab}
+              onChange={setTab}
+            />
+          </div>
+        )}
+        {services && tab === "services" && <div className="flex-1 min-h-0 overflow-auto scroll-soft"><ServicesPanel report={services} /></div>}
+        <div ref={logRef} hidden={!!services && tab === "services"} aria-live="polite" className="flex-1 min-h-0 bg-log-bg text-log-fg font-mono text-[12.5px] leading-[1.7] px-5 py-4 overflow-auto scroll-soft min-w-0 md:rounded-br-none">
           {waiting && (
             <div className="text-[#fcd34d]">
               ⏸ 승인 대기 · {run?.requestedByName ?? run?.by ?? "자동 배포"}님이 요청했어요. Owner나 Admin이 승인하면 실행돼요.
+              {run?.upMode && <span className="block">배포 방식: {UP_MODES[run.upMode].label}. {UP_MODES[run.upMode].desc}</span>}
             </div>
           )}
           {queued && (
@@ -1111,6 +1161,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
               <span className={LINE_COLORS[l.c] ?? ""}>{l.text}</span>
             </div>
           ))}
+        </div>
         </div>
       </div>
       <ModalFoot between>

@@ -53,7 +53,7 @@ def test_script_run_succeeds_on_every_server(client, login):
         if not h["skip"]:
             assert f"{h['name']:<14}: ok=" in log and "failed=0" in log
     assert "배포 성공" in log
-    assert run["steps"] == ["준비", "서버 연결", "파일 올리기", "레지스트리 로그인", "이미지 받기", "교체", "정리", "마무리"]
+    assert run["steps"] == ["준비", "서버 연결", "파일 올리기", "레지스트리 로그인", "이미지 받기", "교체", "정리", "마무리", "배포 후 확인"]
 
 
 def test_failed_step_skips_the_rest_and_fails_the_run(client, login):

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { toTag } from "../lib/steps";
 import type { Cluster, Job, Key, KubeManifests, KubePreview, KubeTarget, KubeWorkload, PodLog, PodsNow, Repo } from "../lib/types";
 import { since, stamp } from "../lib/time";
+import { LOG_HIDDEN, LogBox } from "../components/LogBox";
 import { ModalFoot, ModalHead } from "../components/Modal";
 import { copyText, NewKeyModal } from "../modals/ResourceModals";
 import { HookRulePicker, Toggle } from "../modals/JobEditor";
@@ -414,7 +415,6 @@ function PodLogModal({ job, pod, before, onClose }: { job: Job; pod: string; bef
   const [log, setLog] = useState<PodLog | null>(null);
   const [err, setErr] = useState("");
   const [again, setAgain] = useState(0);
-  const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let live = true;
     setErr("");
@@ -426,9 +426,6 @@ function PodLogModal({ job, pod, before, onClose }: { job: Job; pod: string; bef
       live = false;
     };
   }, [job.id, pod, container, previous, again]);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" }); // not returned: newer browsers answer with a promise, which React would call to clean up
-  }, [log]);
   const lines = log?.text ? log.text.replace(/\n$/, "").split("\n") : [];
   return (
     <>
@@ -453,28 +450,9 @@ function PodLogModal({ job, pod, before, onClose }: { job: Job; pod: string; bef
         />
         <span className="text-[12px] text-muted">최근 200줄</span>
       </div>
-      <div className="flex-1 min-h-0 overflow-auto scroll-soft bg-[#0b0c10] text-[#d7dae0] px-5 py-3 font-mono text-[12px] leading-relaxed">
-        {err ? (
-          <span className="text-[#ff9b8f]">{err}</span>
-        ) : !log ? (
-          "불러오는 중…"
-        ) : !lines.length ? (
-          <span className="text-[#9aa1ad]">{log.note}</span>
-        ) : (
-          lines.map((l, i) => {
-            const m = /^(\d{4}-\d\d-\d\dT\S+Z) ?(.*)$/.exec(l);
-            return (
-              <div key={i} className="flex gap-3">
-                {m && <span className="flex-none text-[#737b89] select-none">{new Date(m[1]).toLocaleTimeString("ko-KR", { hour12: false })}</span>}
-                <span className="whitespace-pre-wrap break-all min-w-0">{m ? m[2] : l}</span>
-              </div>
-            );
-          })
-        )}
-        <div ref={end} />
-      </div>
+      <LogBox text={log?.text} note={log?.note} error={err} className="flex-1 min-h-0 px-5 py-3" />
       <ModalFoot between>
-        <span className="text-[12px] text-muted">비밀번호나 토큰처럼 보이는 값은 가렸어요. 앱이 다른 모양으로 남긴 비밀 값은 보일 수 있어요.</span>
+        <span className="text-[12px] text-muted">{LOG_HIDDEN}</span>
         <span className="flex gap-2">
           <Button icon="copy" disabled={!lines.length} onClick={() => copyText(log!.text, toast)}>
             복사

@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from .. import buildrepos
 from .. import bundles
+from .. import composestate
+from .. import composeup
 from .. import deployers
 from .. import deploystatus
 from .. import events
@@ -30,6 +32,7 @@ from .. import repodetect
 from .. import runner
 from .. import store as s
 from .. import verify as verifier
+from ..agenthub import HUB, AgentError
 from ..ai import advice
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
@@ -222,7 +225,7 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
         for r in approvals.values():
             asker = names.get(r.requested_by or "", r.requested_by) or r.by
             out.append({"kind": "approval", "tone": "warn", "title": f"{r.job} 승인 대기",
-                        "sub": " · ".join(x for x in (f"#{r.no}", f"{asker}님 요청", r.tag if r.tag != "-" else "") if x), "run": r.no})
+                        "sub": " · ".join(x for x in (f"#{r.no}", f"{asker}님 요청", r.tag if r.tag != "-" else "", composeup.LABELS["down"] if r.up_mode == "down" else "") if x), "run": r.no})
 
     if sees("inventory"):
         off: dict[str, list[m.Host]] = {}
@@ -381,6 +384,9 @@ class JobIn(BaseModel):
     links: list[LinkIn] | None = None  # web links of the deployed service. None: none on create, keep the saved ones on edit
     sites: list[SiteIn] | None = None  # 도메인 (app/jobsites.py). None: none on create, keep the saved ones on edit
     verify: verifier.VerifyIn | None = None  # 배포 후 확인 (app/verify.py). None: off on create, keep it on edit
+    # Jobs that run docker compose (app/composeup.py, app/composestate.py). None: the default on create, keep it on edit.
+    upMode: Literal["replace", "down"] | None = None  # 배포 방식: replace what changed, or take everything down first
+    watch: int | None = None  # 올린 뒤 지켜보기 in seconds; 0: off
 
 
 class JobUpdate(JobIn):
@@ -411,13 +417,29 @@ def check_run_user(text: str) -> str | None:
     if user == "root" or not RUN_USER_RE.match(user):
         raise HTTPException(400, "실행 계정은 deploy, ubuntu처럼 영문 소문자로 적어 주세요 (root는 안 돼요).")
     return user
+def check_up_mode(mode: str | None, script: list[dict[str, str]] | None, kept: str | None = None) -> str | None:
+    """jobs.up_mode: "down", or None for the usual way. What was saved goes when the steps can't do it any more."""
+    if mode == "down" and not composeup.can_down(script):
+        raise HTTPException(400, composeup.CANNOT)
+    return "down" if (mode or kept) == "down" and composeup.can_down(script) else None
+
+
+def check_watch(seconds: int | None, kept: int | None = None) -> int | None:
+    """jobs.watch: 0..600 seconds, None for the default (which may change later)."""
+    if seconds is None:
+        return kept
+    if not 0 <= seconds <= composestate.WATCH_MAX:
+        raise HTTPException(400, f"올린 뒤 지켜보는 시간은 0초에서 {composestate.WATCH_MAX}초 사이로 적어 주세요. 0은 지켜보지 않아요.")
+    return None if seconds == composestate.WATCH else seconds
+
+
 NO_EDIT = "이 작업을 고칠 권한이 없어요."
 
 # Activity log labels for PUT, in form order.
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "verify": "배포 후 확인",
+    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "verify": "배포 후 확인", "up": "배포 방식", "watch": "올린 뒤 지켜보기",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -952,6 +974,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None, auto_delay=check_auto_delay(body.autoDelay),
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
         detect_changes=bool(body.detectChanges) and repo is not None and script is not None, verify=verifier.check(body.verify),
+        up_mode=check_up_mode(body.upMode, script), watch=check_watch(body.watch),
     )
     refs = buildrepos.refs_of(ref, extras)
     job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
@@ -1041,6 +1064,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
         "sites": jobsites.active(job.sites) if body.sites is None else check_sites(db, body.sites, job.id),
         "verify": job.verify if body.verify is None else verifier.check(body.verify),
+        "up": check_up_mode(body.upMode, script, job.up_mode), "watch": check_watch(body.watch, job.watch),
     }
     new["links"] = with_site_links(new["links"], new["sites"], jobsites.active(job.sites))
     old = {
@@ -1053,7 +1077,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
         "sites": jobsites.active(job.sites),
-        "detect": job.detect_changes, "verify": job.verify,
+        "detect": job.detect_changes, "verify": job.verify, "up": job.up_mode, "watch": job.watch,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
     new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
@@ -1074,7 +1098,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.play_vars = play_vars
     job.run_user = new["runUser"]
     job.build_repos = new["build"]
-    job.detect_changes, job.verify = new["detect"], new["verify"]
+    job.detect_changes, job.verify, job.up_mode, job.watch = new["detect"], new["verify"], new["up"], new["watch"]
     job.links = new["links"]
     job.sites = jobsites.merge(job.sites, new["sites"])
     share_links(db, job, old["build"])
@@ -1192,6 +1216,7 @@ class RunIn(BaseModel):
     groups: list[str] = []
     rollback: bool = False
     extraTags: dict[str, str] = {}  # {VAR: tag} for extra images; missing ones keep their current tag
+    upMode: Literal["replace", "down"] | None = None  # 배포 방식 for this one run; None: the job's
     repoDigest: str = ""  # the repo files the dialog showed and someone confirmed (repofiles.Sync.digest)
 
 
@@ -1233,6 +1258,8 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
             raise HTTPException(400, f"{var} 태그는 영문, 숫자, . _ - 만 쓸 수 있어요.")
         s.ensure_image(db, extras[var]["ref"], t, pushed="직접 입력")
     db.flush()
+    if body.upMode == "down" and not composeup.can_down(job.script):
+        raise HTTPException(400, composeup.CANNOT)
     await preflight.gate(db, job, body.groups, tag, body.extraTags)  # what the dialog calls 막힘 stops here too
     trigger = "되돌리기" if body.rollback else "수동 실행"
     me = s.current_member(db)
@@ -1247,8 +1274,8 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
         repofiles.apply(db, job, sync)
         j = job.to_dict()
     if job.protected and not s.can(me, "run_protected"):
-        return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags)
-    return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags)
+        return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags, up_mode=body.upMode)
+    return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags, up_mode=body.upMode)
 
 
 class UploadIn(BaseModel):
@@ -1482,6 +1509,60 @@ def get_run(no: int, db: Session = Depends(get_db), scope: set[str] | None = Dep
         return {**base, "live": False, "steps": [], "events": []}
     steps, events = runner.replay_events(db, rec, job.to_dict())
     return {**base, "steps": steps, "live": False, "events": events}
+
+
+@router.get("/runs/{no}/services")
+def run_services(no: int, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """What became of each service of a compose deploy (app/composestate.py), or null. The logs are not for Viewers."""
+    rec = seen_run(db, no, who)
+    report = rec.services
+    if not report:
+        return None
+    return {**(report if s.can(who, "run") else composestate.without_logs(report)), "summary": composestate.summary(report)}
+
+
+def services_of(db: Session, job_id: str, who: m.Member | None) -> tuple[m.Job, list[executor.Target], str, list[str]]:
+    """(job, its servers, how to ask them about its services, values to hide)"""
+    job = seen_job(db, job_id, who)
+    j = job.to_dict()
+    if job.deploy_kind != "compose" or not composeup.uses(job.script):
+        raise HTTPException(400, "docker compose로 배포하는 작업이 아니에요.")
+    inv = db.scalar(select(m.Inventory).where(m.Inventory.name == job.inventory))
+    user = job.run_user or (inv.ssh_user if inv else "")
+    targets = [executor.Target(h.id, h.name, h.ip, h.port, user, h.grp, None) for h in (inv.hosts if inv else [])
+               if (not job.targets or h.grp in job.targets) and not executor.agent_skip(h, user)]
+    env = db.scalar(select(m.EnvSet).where(m.EnvSet.name == job.env)) if job.env else None
+    variables = runner.script_env({**j, "extraTags": {x["var"]: x.get("tagNow") for x in job.extra_images or [] if x.get("var") and x.get("tagNow") not in (None, "", "-")}},
+                                  job.tag_now, bool(env))
+    app = s.app_slug(job.name)
+    return job, targets, composestate.where(j, variables, variables["SERVICE_PATH"], app), [v for _, v in env.get_payload()[0] if len(v) >= 4] if env else []
+
+
+@router.get("/jobs/{job_id}/services")
+async def job_services(job_id: str, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """The services of a compose job on its servers right now: {at, servers: [{host, note, services, missing}]}."""
+    _, targets, head, _ = services_of(db, job_id, who)
+    db.close()  # not held while the servers answer
+    away = [t for t in targets if not HUB.online(t.id)]
+    servers = await asyncio.gather(*(composestate.look(t, head) for t in targets if t not in away))
+    return composestate.without_logs({"at": time.time(), "servers": [*servers, *({"host": t.name, "note": "에이전트가 연결돼 있지 않아서 볼 수 없어요.", "services": [], "missing": []} for t in away)]})
+
+
+@router.get("/jobs/{job_id}/services/log", dependencies=[Depends(require("run"))])
+async def service_log(job_id: str, host: str, container: str, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """The last lines of one container's log, secrets hidden. Like a pod's log (routers/kubernetes.py), not for Viewers."""
+    _, targets, head, known = services_of(db, job_id, who)
+    db.close()
+    t = next((t for t in targets if t.name == host), None)
+    if t is None or not HUB.online(t.id):
+        raise HTTPException(400, "서버의 에이전트가 연결돼 있지 않아서 로그를 볼 수 없어요.")
+    try:
+        got = await composestate.one_log(t, head, container, known)
+    except AgentError as e:
+        raise HTTPException(400, f"서버에 물어보지 못했어요. {e}") from e
+    if got is None:
+        raise HTTPException(400, "이 컨테이너는 이제 없어요. 새로 뜬 것을 골라 주세요.")
+    return got
 
 
 @router.get("/runs/{no}/artifacts")

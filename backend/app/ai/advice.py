@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .. import models as m
-from .. import notify
+from .. import composestate, notify
 from .. import store as s
 from ..db import SessionLocal
 from ..k8s.state import key_of
@@ -162,6 +162,8 @@ def question(db: Session, e: m.OpsEvent, hide: scrub.Scrubber) -> tuple[str, lis
         rec = runs[0]
     if rec is not None:
         text, cut = explain.excerpt(explain.log_lines(db, rec), LOG_LINES, LOG_CHARS)
+        if own := composestate.as_text(rec.services):
+            text += f"\n\n{own}"
         if text:
             records += [f"[실행 #{rec.no} 로그{f', 앞의 {cut}줄 생략' if cut else ''}]", text]
     return hide.text("\n".join(out) + "\n\n<records>\n" + "\n".join(records) + "\n</records>"), sorted({r.job_id for r in runs if r.job_id} | ({job.id} if job else set()))
