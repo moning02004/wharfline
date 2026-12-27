@@ -148,10 +148,10 @@ class Kube:
         self.conn, self.timeout, self.tls = conn, timeout, _tls(conn)
         self.host, self.port, self.base = u.hostname or "", u.port or 443, u.path
 
-    def call(self, method: str, path: str, body: Any = None, ctype: str = "application/json") -> dict[str, Any]:
+    def call(self, method: str, path: str, body: Any = None, ctype: str = "application/json", text: bool = False) -> Any:
         c = _Https(self.host, self.port, timeout=self.timeout, context=self.tls)
         c.tls_name = self.conn.get("tlsName") or ""
-        headers = {"Accept": "application/json", "User-Agent": "wharfline"}
+        headers = {"Accept": "*/*" if text else "application/json", "User-Agent": "wharfline"}
         if self.conn["auth"] == "token":
             headers["Authorization"] = f"Bearer {self.conn['token']}"
         if body is not None:
@@ -172,6 +172,8 @@ class Kube:
                 raise KubeError("lost", _why(e)) from e
         finally:
             c.close()
+        if text and r.status < 300:
+            return raw.decode("utf8", "replace")
         try:
             data = json.loads(raw) if len(raw) <= MAX_BODY else None
         except ValueError:
@@ -216,6 +218,11 @@ class Kube:
     def set_image(self, t: dict[str, Any], image: str) -> dict[str, Any]:
         body = {"spec": {"template": {"spec": {"containers": [{"name": t["container"], "image": image}]}}}}  # merged by container name
         return self.call("PATCH", self.workload_path(t["namespace"], t["kind"], t["name"]), body, "application/strategic-merge-patch+json")
+
+    def log(self, namespace: str, pod: str, container: str, lines: int, max_bytes: int, previous: bool = False) -> str:
+        q = urllib.parse.quote
+        ask = urllib.parse.urlencode({"container": container, "tailLines": lines, "limitBytes": max_bytes, "timestamps": "true", **({"previous": "true"} if previous else {})})
+        return self.call("GET", f"/api/v1/namespaces/{q(namespace, safe='')}/pods/{q(pod, safe='')}/log?{ask}", text=True)
 
     def delete_pod(self, namespace: str, name: str) -> None:
         q = urllib.parse.quote

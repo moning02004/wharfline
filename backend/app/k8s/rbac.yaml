@@ -14,6 +14,9 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list, delete]            # 파드 상태를 봐요. delete는 StatefulSet을 되돌릴 때 고장 난 파드를 치우는 데만 써요
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]                     # 작업 화면에서 파드 로그를 봐요. 빼면 로그만 안 보여요
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

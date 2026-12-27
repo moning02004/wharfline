@@ -226,6 +226,22 @@ def test_a_deployers_job_is_protected(client, login, kube, cluster):
     assert client.get(f"/api/clusters/{cluster['id']}/workloads", params={"namespace": "shop"}).status_code == 403
 
 
+def test_the_log_of_the_jobs_own_pods(client, login, kube, cluster):
+    job, other = make(client, kube, cluster, "talk"), make(client, kube, cluster, "quiet")
+    url = f"/api/jobs/{job['id']}/pods"
+    r = client.get(f"{url}/talk-0/log").json()
+    assert r["container"] == "app" and "started" in r["text"]
+    assert not [x for x in ("hunter22", "pw123", "plain-env-secret") if x in r["text"]]
+    assert "남아 있지 않아요" in client.get(f"{url}/talk-0/log", params={"previous": True}).json()["note"]
+    assert client.get(f"{url}/quiet-0/log").status_code == 400  # another workload's
+    assert client.get(f"{url}/talk-0/log", params={"container": "x"}).status_code == 400
+    kube.denied.add("/log")
+    assert "pods/log" in client.get(f"{url}/talk-0/log").json()["detail"]
+    login(VIEWER)
+    assert client.get(f"{url}/talk-0/log").status_code == 403
+    assert other
+
+
 # ---------- 자동 대응 ----------
 
 def test_a_failed_deploy_goes_back_by_itself(client, kube, cluster):

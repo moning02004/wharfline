@@ -149,6 +149,16 @@ export interface KubeWorkload {
   containers: { name: string; image: string }[];
 }
 
+/** GET /jobs/{id}/pods/{pod}/log. note: why there is no text. */
+export interface PodLog {
+  pod: string;
+  container: string;
+  containers: { name: string; restarts: number }[];
+  previous: boolean;
+  text: string;
+  note: string;
+}
+
 /** GET /jobs/{id}/pods: a Kubernetes job's workload right now. */
 export interface PodsNow {
   ok: boolean;

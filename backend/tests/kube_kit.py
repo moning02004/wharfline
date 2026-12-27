@@ -36,7 +36,7 @@ def make_cert(folder) -> tuple[str, str]:
 
 
 def pod(name: str, image: str, state: dict | None = None, ready: bool = True, conds: list | None = None, restarts: int = 0, last: dict | None = None, **labels) -> dict:
-    return {"metadata": {"name": name, "labels": labels, "creationTimestamp": "2026-12-27T00:00:00Z"}, "spec": {"containers": [{"name": "app", "image": image}], "nodeName": "n1"},
+    return {"metadata": {"name": name, "labels": labels, "creationTimestamp": "2026-12-27T00:00:00Z"}, "spec": {"containers": [{"name": "app", "image": image, "env": [{"name": "API_TOKEN", "value": "plain-env-secret"}]}], "nodeName": "n1"},
             "status": {"phase": "Running" if ready else "Pending", "conditions": [{"type": "Ready", "status": "True" if ready else "False"}, *(conds or [])],
                        "containerStatuses": [{"name": "app", "ready": ready, "restartCount": restarts, "state": state or {"running": {"startedAt": "2026-12-27T00:00:00Z"}}, "lastState": last or {}}]}}
 
@@ -70,7 +70,7 @@ class FakeKube:
             def do(self):
                 body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"null")
                 code, data = fake.answer(self.command, unquote(urlsplit(self.path).path), body, self.headers.get("authorization"), unquote(urlsplit(self.path).query))
-                raw = json.dumps(data).encode()
+                raw = data.encode() if isinstance(data, str) else json.dumps(data).encode()
                 self.send_response(code)
                 self.send_header("content-length", str(len(raw)))
                 self.end_headers()
@@ -150,6 +150,10 @@ class FakeKube:
                     w["good"] = w["image"]
                 w["image"], w["gen"] = body["spec"]["template"]["spec"]["containers"][0]["image"], w["gen"] + 1
             return 200, self.view(*key)
+        if part[-1] == "log":
+            if "previous=true" in query and "crash" not in part[-2] and not part[-2].endswith("-new"):
+                return 400, {"message": "previous terminated container not found"}
+            return 200, "2026-12-27T00:00:00Z started\n2026-12-27T00:00:01Z DB_PASSWORD=hunter22 url=postgres://app:pw123@db/x plain-env-secret\n"
         if method == "DELETE":
             self.gone.append(part[-1])
             return 200, {}

@@ -15,7 +15,7 @@ from .. import models as m
 from .. import store as s
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
-from ..k8s import check, client, state
+from ..k8s import check, client, logs, state
 from ..ops import loop
 from .deploy import (NO_EDIT, EditorsIn, LinkIn, check_auto_delay, check_editors, check_hook_rule, check_links, check_name, job_view,
                      seen_job)
@@ -300,3 +300,17 @@ def job_pods(job_id: str, db: Session = Depends(get_db), who: m.Member | None = 
         return {**empty, "error": "저장된 접속 정보를 풀 수 없어요."}
     name = seen["image"].partition("@")[0].rsplit("/", 1)[-1]
     return {**seen, "ok": True, "error": "", "tag": name.partition(":")[2]}
+
+
+@router.get("/jobs/{job_id}/pods/{pod}/log", dependencies=[Depends(require("run"))])
+def pod_log(job_id: str, pod: str, container: str = "", previous: bool = False, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """The last lines of a pod's log, secrets hidden (k8s/logs.py). An app's log may say more than a deploy's: not for Viewers."""
+    job = seen_job(db, job_id, who)
+    if job.deploy_kind != "kubernetes":
+        raise HTTPException(400, "쿠버네티스 작업이 아니에요.")
+    kube, conn = job.kube, get_cluster(db, job.kube["cluster"]).connection()
+    db.close()  # not held while the cluster answers
+    try:
+        return logs.read(client.Kube(conn), kube, pod, container, previous)
+    except client.KubeError as e:
+        raise HTTPException(400, f"{e}.") from e

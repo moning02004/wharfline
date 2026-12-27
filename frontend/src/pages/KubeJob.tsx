@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
-import type { Cluster, Job, KubeTarget, KubeWorkload, PodsNow } from "../lib/types";
+import type { Cluster, Job, KubeTarget, KubeWorkload, PodLog, PodsNow } from "../lib/types";
 import { since, stamp } from "../lib/time";
+import { ModalFoot, ModalHead } from "../components/Modal";
+import { copyText } from "../modals/ResourceModals";
 import { HookRulePicker, Toggle } from "../modals/JobEditor";
 import { useRun } from "../modals/RunModals";
-import { Banner, Button, Card, CardHeader, Chip, Dot, Empty, ErrorText, Field, Input, Loading, PageHeader, Select, TableWrap } from "../components/ui";
+import { Banner, Button, Card, CardHeader, Chip, Dot, Empty, ErrorText, Field, Input, Loading, PageHeader, Seg, Select, TableWrap } from "../components/ui";
 import { BackLink, Section } from "./PlaybookEditor";
 
 /*
@@ -277,9 +279,89 @@ export function KubeJobEditor({ mode, job, onClose }: { mode: "new" | "edit" | "
   );
 }
 
+/** A pod's last 200 log lines. A pod that keeps dying opens on the log of before it was started again: that one says why. */
+function PodLogModal({ job, pod, before, onClose }: { job: Job; pod: string; before: boolean; onClose: () => void }) {
+  const { toast } = useApp();
+  const [container, setContainer] = useState("");
+  const [previous, setPrevious] = useState(before);
+  const [log, setLog] = useState<PodLog | null>(null);
+  const [err, setErr] = useState("");
+  const [again, setAgain] = useState(0);
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    setErr("");
+    api.get<PodLog>(`/jobs/${job.id}/pods/${encodeURIComponent(pod)}/log?container=${encodeURIComponent(container)}&previous=${previous}`).then(
+      (r) => live && setLog(r),
+      (e) => live && (setLog(null), setErr(errMsg(e))),
+    );
+    return () => {
+      live = false;
+    };
+  }, [job.id, pod, container, previous, again]);
+  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [log]);
+  const lines = log?.text ? log.text.replace(/\n$/, "").split("\n") : [];
+  return (
+    <>
+      <ModalHead title="파드 로그" sub={<span className="font-mono">{pod}</span>} onClose={onClose} border />
+      <div className="flex items-center gap-3 px-5 py-3 flex-wrap">
+        {log && log.containers.length > 1 && (
+          <Select aria-label="컨테이너" className="w-[220px]" value={log.container} onChange={(e) => setContainer(e.target.value)}>
+            {log.containers.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        )}
+        <Seg
+          options={[
+            { value: "now", label: "지금" },
+            { value: "before", label: "다시 시작하기 전" },
+          ]}
+          value={previous ? "before" : "now"}
+          onChange={(v) => setPrevious(v === "before")}
+        />
+        <span className="text-[12px] text-muted">최근 200줄</span>
+      </div>
+      <div className="flex-1 min-h-0 overflow-auto scroll-soft bg-[#0b0c10] text-[#d7dae0] px-5 py-3 font-mono text-[12px] leading-relaxed">
+        {err ? (
+          <span className="text-[#ff9b8f]">{err}</span>
+        ) : !log ? (
+          "불러오는 중…"
+        ) : !lines.length ? (
+          <span className="text-[#9aa1ad]">{log.note}</span>
+        ) : (
+          lines.map((l, i) => {
+            const m = /^(\d{4}-\d\d-\d\dT\S+Z) ?(.*)$/.exec(l);
+            return (
+              <div key={i} className="flex gap-3">
+                {m && <span className="flex-none text-[#737b89] select-none">{new Date(m[1]).toLocaleTimeString("ko-KR", { hour12: false })}</span>}
+                <span className="whitespace-pre-wrap break-all min-w-0">{m ? m[2] : l}</span>
+              </div>
+            );
+          })
+        )}
+        <div ref={end} />
+      </div>
+      <ModalFoot between>
+        <span className="text-[12px] text-muted">비밀번호나 토큰처럼 보이는 값은 가렸어요. 앱이 다른 모양으로 남긴 비밀 값은 보일 수 있어요.</span>
+        <span className="flex gap-2">
+          <Button icon="copy" disabled={!lines.length} onClick={() => copyText(log!.text, toast)}>
+            복사
+          </Button>
+          <Button icon="refresh" onClick={() => setAgain((x) => x + 1)}>
+            새로고침
+          </Button>
+        </span>
+      </ModalFoot>
+    </>
+  );
+}
+
 /** The job page's 파드: what runs in the cluster right now, asked again every few seconds. */
 export function PodCard({ job }: { job: Job }) {
-  const { can } = useApp();
+  const { can, openModal } = useApp();
   const { rollbackNow } = useRun();
   const [now, setNow] = useState<PodsNow | null>(null);
   const running = job.last.status === "run";
@@ -339,6 +421,11 @@ export function PodCard({ job }: { job: Job }) {
                 <th>다시 시작</th>
                 <th>노드</th>
                 <th>시작</th>
+                {can("run") && (
+                  <th>
+                    <span className="sr-only">동작</span>
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -357,6 +444,13 @@ export function PodCard({ job }: { job: Job }) {
                     <td className="text-muted" title={at ? stamp(at) : undefined}>
                       {at ? since(at) : "-"}
                     </td>
+                    {can("run") && (
+                      <td className="!text-right">
+                        <Button size="sm" variant="ghost" icon="list" onClick={() => openModal((c) => <PodLogModal job={job} pod={p.name} before={p.state === "crash"} onClose={c} />, "wide")}>
+                          로그
+                        </Button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
