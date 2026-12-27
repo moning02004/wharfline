@@ -54,7 +54,7 @@ export function Assistant() {
   if (!ready) return null;
   if (!open)
     return (
-      <Button variant="primary" icon="wand" className={cx("fixed right-5 z-30 h-11! px-4! shadow-pop", form ? "bottom-20" : "bottom-5")} onClick={() => setOpen(true)}>
+      <Button variant="primary" icon="wand" className={cx("fixed right-5 z-30 h-11! px-4! shadow-pop", form ? "bottom-40" : "bottom-5")} onClick={() => setOpen(true)}>
         도우미
       </Button>
     );
