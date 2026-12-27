@@ -1,6 +1,7 @@
 """The AI service, behind one thin interface, and its settings (관리 › AI).
 
-  ai          {on, provider, model, mcp: outside agents may connect (routers/mcp.py)}
+  ai          {on, provider, model, mcp: outside agents may connect (routers/mcp.py),
+               events: look at every problem 자동 대응 notices (app/ai/advice.py), eventsSince, perHour}
   ai_secret   the API key, envelope-encrypted; it never leaves the server again
 
 No key, or switched off: `current()` is None and everything works from rules alone. WHARFLINE_AI_DEMO=1 (a local demo
@@ -38,6 +39,8 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 TIMEOUT = 90.0
 MAX_TOKENS = 8000
 MAX_TURNS = 8
+ADVICE_TIMEOUT = 40.0  # a message is waiting for it
+PER_HOUR, PER_HOUR_MAX = 20, 200  # questions about events (app/ai/advice.py)
 
 
 class AiError(Exception):
@@ -53,6 +56,14 @@ class Explanation(BaseModel):
     sure: bool = Field(description="로그만으로 원인이 분명하면 true")
 
 
+class Advice(BaseModel):
+    """What an AI says about a problem that was just noticed (app/ai/advice.py)."""
+
+    summary: str = Field(description="무슨 일이고 왜 그런 것 같은지. 비개발자가 읽을 한두 문장.")
+    next: str = Field(description="지금 사람이 할 일 하나. 한 문장.")
+    sure: bool = Field(description="기록만으로 원인이 분명하면 true")
+
+
 RunTool = Callable[[str, dict[str, Any]], tuple[str, bool]]  # (name, arguments) -> (what the AI reads, is it an error)
 
 
@@ -62,6 +73,7 @@ class Provider(Protocol):
 
     def test(self) -> None: ...
     def explain(self, system: str, text: str) -> Explanation: ...
+    def advise(self, system: str, text: str) -> Advice: ...
     def chat(self, system: str, history: list[dict[str, str]], tools: list[dict[str, Any]], run: RunTool) -> str: ...
 
 
@@ -69,7 +81,8 @@ class Provider(Protocol):
 
 def config(db: Session) -> dict[str, Any]:
     v = s.get_setting(db, SETTING)
-    return {"on": bool(v.get("on")), "provider": v.get("provider") or "anthropic", "model": v.get("model") or DEFAULT_MODEL, "mcp": bool(v.get("mcp"))}
+    return {"on": bool(v.get("on")), "provider": v.get("provider") or "anthropic", "model": v.get("model") or DEFAULT_MODEL, "mcp": bool(v.get("mcp")),
+            "events": bool(v.get("events")), "eventsSince": float(v.get("eventsSince") or 0), "perHour": int(v.get("perHour") or PER_HOUR)}
 
 
 def secret_envelope(db: Session) -> crypto.Envelope | None:
@@ -155,8 +168,14 @@ class Claude:
         self._ask(self.client.beta.messages.create, "low", max_tokens=256, messages=[{"role": "user", "content": "연결 확인이에요. '네'라고만 답해 주세요."}])
 
     def explain(self, system: str, text: str) -> Explanation:
+        return self._read(self.client, Explanation, system, text)
+
+    def advise(self, system: str, text: str) -> Advice:
+        return self._read(self.client.with_options(timeout=ADVICE_TIMEOUT, max_retries=0), Advice, system, text, "low")
+
+    def _read(self, client: Any, shape: Any, system: str, text: str, effort: str = "medium") -> Any:
         try:
-            res = self._ask(self.client.beta.messages.parse, max_tokens=MAX_TOKENS, system=system, output_format=Explanation,
+            res = self._ask(client.beta.messages.parse, effort, max_tokens=MAX_TOKENS, system=system, output_format=shape,
                             messages=[{"role": "user", "content": text}])
         except (ValidationError, ValueError) as e:  # cut off, or not the shape asked for
             raise AiError("AI의 답을 읽지 못했어요. 다시 시도해 주세요.") from e

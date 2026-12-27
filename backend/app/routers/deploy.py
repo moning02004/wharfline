@@ -29,6 +29,7 @@ from .. import runner
 from .. import store as s
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
+from ..ai import advice
 from ..ops import act, failure
 from ..ops import events as ops_events
 from . import ops as ops_routes
@@ -171,7 +172,7 @@ def problem_alerts(db: Session, who: m.Member | None, shown: set[str]) -> list[d
             continue
         told = db.scalar(select(m.OpsAction.id).where(m.OpsAction.event_id == e.id, m.OpsAction.action == "notify", m.OpsAction.state == "ok").limit(1))
         out.append({"kind": e.kind, "tone": "bad" if e.severity == "bad" else "warn", "title": e.title, "hostId": e.host_id, "eventId": e.id,
-                    "sub": " · ".join(x for x in ((e.detail or {}).get("text", ""), "알림 보냄" if told else "") if x),
+                    "sub": " · ".join(x for x in ((e.detail or {}).get("text", ""), "알림 보냄" if told else "") if x), **advice.short(db, e, who),
                     **({"run": e.run_no} if e.run_no else {"to": f"/jobs/{e.job_id}" if e.job_id else "/inventory" if e.host_id or e.kind == "system.network" else "/notify"})})
     return out
 
@@ -215,7 +216,8 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
                                 "sub": " · ".join([*tags, ago(r.started_at or 0), f"{act.version(back)}{act.josa(act.version(back), '으로', '로')} 되돌릴 준비가 됐어요"])})
                     continue
                 out.append({"kind": "failed", "tone": "bad", "title": f"{r.job} 배포 실패",
-                            "sub": " · ".join(x for x in [f"#{r.no}", *tags, ago(r.started_at or 0), why] if x), "run": r.no})
+                            "sub": " · ".join(x for x in [f"#{r.no}", *tags, ago(r.started_at or 0), why] if x), "run": r.no,
+                            **advice.short(db, advice.of_run(db, r.no), who)})
 
     if approvals:
         for r in approvals.values():

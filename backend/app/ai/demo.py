@@ -7,7 +7,8 @@ import json
 import re
 from typing import Any
 
-from .provider import Explanation, RunTool
+from ..ops import act
+from .provider import Advice, Explanation, RunTool
 
 
 class Demo:
@@ -24,6 +25,12 @@ class Demo:
         return Explanation(what=f"{said.get('작업', '이 작업')}의 {said.get('버전', '새 버전')} 배포가 끝까지 가지 못했어요.",
                            why=said.get("규칙으로 본 원인", "") + (f" 로그의 “{log[-1].strip()[:160]}” 줄에서 알 수 있어요." if log else ""),
                            steps=[f"“{b}” 버튼을 눌러 보세요." for b in buttons[:3]] or ["담당 개발자에게 이 화면을 보여 주세요."], sure=bool(log))
+
+    def advise(self, system: str, text: str) -> Advice:
+        said = dict(re.findall(r"^(문제|자세히|규칙으로 본 원인|규칙으로 본 할 일|되돌릴 수 있는 버전): (.*)$", text, re.M))
+        back, fix = said.get("되돌릴 수 있는 버전", "없음"), said.get("규칙으로 본 할 일", "없음")
+        todo = f"이전 버전 {back}{act.josa(back, '으로', '로')} 되돌리는 걸 먼저 생각해 보세요." if "배포 실패" in said.get("문제", "") and back != "없음" else fix if fix != "없음" else "담당 개발자에게 이 화면을 보여 주세요."
+        return Advice(summary=said.get("규칙으로 본 원인") or said.get("자세히") or "문제가 생겼어요.", next=todo, sure=False)
 
     def chat(self, system: str, history: list[dict[str, str]], tools: list[dict[str, Any]], run: RunTool) -> str:
         ask = history[-1]["text"]

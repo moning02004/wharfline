@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import notify
+from ..ai import advice
 from . import act, detect, events, rules
 
 log = logging.getLogger("wharfline.ops")
@@ -111,7 +112,7 @@ def send_notices(db: Session, now: float) -> int:
     due = ((m.OpsAction.state == "planned") & ((m.OpsAction.not_before.is_(None)) | (m.OpsAction.not_before <= now))) | (
         (m.OpsAction.state == "running") & (m.OpsAction.started_at < now - STALE))
     while True:
-        a = db.scalar(select(m.OpsAction).where(m.OpsAction.action == "notify", due).order_by(m.OpsAction.id).limit(1).with_for_update(skip_locked=True))
+        a = db.scalar(select(m.OpsAction).where(m.OpsAction.action == "notify", due, ~advice.waits(now)).order_by(m.OpsAction.id).limit(1).with_for_update(skip_locked=True))
         if a is None:
             db.rollback()
             return n
@@ -126,7 +127,10 @@ def send_notices(db: Session, now: float) -> int:
         a.state, a.started_at, a.claimed_by = "running", now, ME
         db.commit()
         aid, tries = a.id, int((a.snapshot or {}).get("tries") or 0) + 1
-        sent = notify.send_problem(db, *message(e, phase))
+        event, title, lines, path = message(e, phase)
+        if phase != "over":
+            lines.append(advice.told(db, e))
+        sent = notify.send_problem(db, event, title, lines, path)
         a = db.get(m.OpsAction, aid, populate_existing=True)
         good = [ch for ch, err in sent.items() if err is None]
         if not sent:

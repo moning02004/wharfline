@@ -554,6 +554,8 @@ export interface DashboardAlert {
   sub: string;
   run?: number;
   to?: string;
+  /** What the AI wrote about it (app/ai/advice.py). */
+  ai?: { summary: string; next: string; demo: boolean };
   /** The server it is about: the page lists each server once. */
   hostId?: number | null;
 }

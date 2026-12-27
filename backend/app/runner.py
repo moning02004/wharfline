@@ -31,6 +31,7 @@ from . import store as s
 from .db import SessionLocal
 from .ops import events as ops_events
 from .ops import act as ops_act, hold, jobconfig, loop as ops_loop
+from .ai import advice
 
 Line = tuple[str, str]  # (css class, text)
 
@@ -375,7 +376,8 @@ def _finish(no: int, status: str, failure: dict[str, Any] | None = None) -> None
         if rec:
             ops_events.run_ended(db, rec)
         db.commit()
-        notify.notify_run(db, no, status)  # queued for a background thread; never raises
+        if status != "bad" or not advice.hold(db, no):
+            notify.notify_run(db, no, status)  # queued for a background thread; never raises
     ops_loop.wake()
 
 

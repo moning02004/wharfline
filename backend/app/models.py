@@ -762,6 +762,24 @@ class AiAnswer(Base):
         return {**self.answer, "model": self.model, "demo": self.demo, "at": self.created_at}
 
 
+class OpsAdvice(Base):
+    """What an AI wrote on an event of 자동 대응 (app/ai/advice.py). One row per event, so it is asked once.
+
+    new → asking → done | failed; limit: the hour's questions were used up. The last two show the rules' explanation.
+    """
+
+    __tablename__ = "ops_advice"
+    event_id: Mapped[int] = mapped_column(ForeignKey("ops_events.id", ondelete="CASCADE"), primary_key=True, autoincrement=False)
+    state: Mapped[str] = mapped_column(String(8))
+    answer: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # {summary, next, sure}
+    model: Mapped[str] = mapped_column(String(64), default="", server_default=text("''"))
+    demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    job_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))  # who may read it: someone who sees all of these
+    tell: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # the failed run's own message waits for it
+    created_at: Mapped[float] = mapped_column(Float)
+    asked_at: Mapped[float | None] = mapped_column(Float, index=True)  # None: the AI wasn't asked
+
+
 class ApiToken(Base):
     """Lets an outside agent use Wharfline as one member (app/ai/tokens.py). Only the SHA-256 is kept."""
 

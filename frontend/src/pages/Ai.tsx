@@ -11,6 +11,8 @@ interface AiSettings {
   provider: "anthropic";
   model: string;
   mcp: boolean;
+  events: boolean;
+  perHour: number;
   hasKey: boolean;
   demo: boolean;
   models: { id: string; label: string; note: string }[];
@@ -156,6 +158,23 @@ function Settings() {
         </div>
       </Card>
       <Card>
+        <CardHeader title="문제가 생기면 AI가 먼저 살펴보기" sub="배포 실패, 서버 끊김 같은 문제를 알아채면 AI가 요약과 할 일 하나를 적어 줘요.">
+          <Switch
+            checked={data.events}
+            disabled={busy || (!data.events && !data.on)}
+            onChange={(events) => save({ events }, events ? "지금부터 생기는 문제를 AI가 살펴봐요" : "문제가 생겨도 AI에게 묻지 않아요")}
+            label="문제가 생기면 AI가 먼저 살펴보기"
+          />
+        </CardHeader>
+        <div className="p-5 flex flex-col gap-4">
+          {!data.on && <Banner icon="info" title="위의 AI 설명과 도우미를 먼저 켜 주세요" />}
+          <PerHour key={data.perHour} value={data.perHour} busy={busy} onSave={(perHour) => save({ perHour }, "한도를 저장했어요")} />
+          <Hint className="max-w-[72ch]">
+            관련 실행 로그, 최근 배포, 서버 상태를 비밀값을 가린 뒤 보내요. 답은 알림과 대시보드에도 한 줄로 들어가고, 알림은 답을 기다리느라 길면 1분쯤 늦을 수 있어요. AI는 제안만 하고 배포나 되돌리기는 하지 않아요.
+          </Hint>
+        </div>
+      </Card>
+      <Card>
         <CardHeader title="외부 AI 연결 허용" sub="Claude Code 같은 AI 도구가 API 토큰으로 Wharfline을 보고, 배포를 부탁할 수 있어요.">
           <Switch
             checked={data.mcp}
@@ -170,6 +189,25 @@ function Settings() {
       </Card>
       {data.mcp && <Tokens />}
     </>
+  );
+}
+
+function PerHour({ value, busy, onSave }: { value: number; busy: boolean; onSave: (n: number) => void }) {
+  const [text, setText] = useState(String(value));
+  const n = Number(text);
+  const ok = /^\d+$/.test(text) && n >= 1 && n <= 200;
+  return (
+    <Field label="한 시간에 물어보는 횟수" htmlFor="ai-per-hour" hint="같은 문제는 한 번만 물어봐요. 한도를 넘으면 정해진 규칙으로 설명해요.">
+      <span className="flex items-center gap-2">
+        <Input id="ai-per-hour" inputMode="numeric" className="max-w-[96px]" value={text} aria-invalid={!ok} onChange={(e) => setText(e.target.value.trim())} />
+        <span className="text-[13px] text-muted">번까지 (1~200)</span>
+        {n !== value && (
+          <Button disabled={busy || !ok} onClick={() => onSave(n)}>
+            저장
+          </Button>
+        )}
+      </span>
+    </Field>
   );
 }
 

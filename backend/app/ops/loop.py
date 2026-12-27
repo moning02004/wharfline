@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection
 
 from .. import models as m
 from ..db import SessionLocal, engine
+from ..ai import advice
 from . import act, actions, detect
 
 log = logging.getLogger("wharfline.ops")
@@ -82,7 +83,9 @@ def look(now: float, started: float) -> list[str]:
     for d in detect.DETECTORS:
         part(d.__name__, d, at)
     part("evaluate", actions.evaluate, now)
+    part("advice", advice.start, now)
     part("notices", actions.send_notices, now)
+    part("held", advice.send_held, now)
     return bad
 
 

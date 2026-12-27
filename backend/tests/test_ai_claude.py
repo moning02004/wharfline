@@ -54,6 +54,13 @@ def test_an_explanation_comes_back_in_its_shape():
     assert out["effort"] == "medium" and out["format"]["type"] == "json_schema" and sent[0][1]["system"] == "sys"
 
 
+def test_advice_is_one_quick_question():
+    said = {"summary": "a", "next": "b", "sure": False}
+    ai, sent = claude(message(text(json.dumps(said))))
+    assert ai.advise("sys", "question").model_dump() == said
+    assert sent[0][1]["output_config"]["effort"] == "low" and sent[0][0].extensions["timeout"]["read"] == provider.ADVICE_TIMEOUT
+
+
 @pytest.mark.parametrize("answer", [message(stop="refusal"), message(text('{"what": "a'), stop="max_tokens"), message(text("not json")), message(text("{}"), stop="schema_enforcement_failed")])
 def test_an_answer_that_is_no_answer_is_said_plainly(answer):
     with pytest.raises(provider.AiError):

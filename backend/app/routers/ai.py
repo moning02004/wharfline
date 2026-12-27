@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 from .. import authn
 from .. import models as m
 from .. import store as s
-from ..ai import chat, explain, limit, provider, scrub, tokens, tools
-from ..ai.provider import DEFAULT_MODEL
+from ..ai import advice, chat, explain, limit, provider, scrub, tokens, tools
+from ..ai.provider import DEFAULT_MODEL, PER_HOUR_MAX
 from ..db import get_db
 from ..deps import require, require_login, require_sudo, viewer
 from .deploy import seen_run
@@ -48,6 +48,8 @@ class SettingsIn(BaseModel):
     provider: Literal["anthropic"] = "anthropic"
     model: str = DEFAULT_MODEL
     mcp: bool = False
+    events: bool | None = None  # None keeps what is set
+    perHour: int | None = Field(None, ge=1, le=PER_HOUR_MAX)
     key: str | None = Field(None, max_length=400)  # None keeps the saved one, "" takes it away
 
 
@@ -78,7 +80,11 @@ def save_settings(body: SettingsIn, db: Session = Depends(get_db)):
     if key is not None:
         provider.save_key(db, key)
     s.set_setting(db, provider.SETTING, on=body.on, provider=body.provider, model=model, mcp=body.mcp)
-    what = [f"AI {'켬' if body.on else '끔'}", model, f"외부 AI 연결 {'켬' if body.mcp else '끔'}"] + (["API 키 변경" if key else "API 키 지움"] if key is not None else [])
+    events = before["events"] if body.events is None else body.events
+    if events and not before["events"]:
+        s.set_setting(db, provider.SETTING, eventsSince=time.time())  # older problems are left alone
+    s.set_setting(db, provider.SETTING, events=events, perHour=body.perHour or before["perHour"])
+    what = [f"AI {'켬' if body.on else '끔'}", model, f"외부 AI 연결 {'켬' if body.mcp else '끔'}", f"문제 분석 {'켬' if events else '끔'}"] + (["API 키 변경" if key else "API 키 지움"] if key is not None else [])
     s.log_act(db, "AI 설정", " · ".join(what), "warn" if key is not None else "ok")
     db.commit()
     return _view(db)
@@ -115,7 +121,8 @@ def explain_run(no: int, db: Session = Depends(get_db), who: m.Member | None = D
     ai, said = provider.current(db), explain.saved(db, no)
     if said and said["demo"] and not (ai and ai.demo):
         said = None  # a made-up answer is never shown outside the demo
-    return {**explain.run_card(db, rec, who, scrub.for_db(db)), "ai": {"on": ai is not None, "demo": bool(ai and ai.demo), "answer": said}}
+    return {**explain.run_card(db, rec, who, scrub.for_db(db)), "ai": {"on": ai is not None, "demo": bool(ai and ai.demo), "answer": said},
+            "advice": advice.view(db, advice.of_run(db, no), who)}
 
 
 class AskIn(BaseModel):
@@ -154,7 +161,8 @@ def explain_event(event_id: int, db: Session = Depends(get_db), who: m.Member | 
             seen_run(db, e.run_no, who)
         except HTTPException:
             return None
-    return explain.event_card(db, e, who, scrub.for_db(db))
+    card = explain.event_card(db, e, who, scrub.for_db(db))
+    return {**card, "advice": advice.view(db, e, who)} if card else None
 
 
 # ---------- API tokens ----------
