@@ -30,6 +30,7 @@ export const ROUTES = [
   { id: "security", path: "/security", label: "보안", icon: "shield", grp: "관리" },
   { id: "notify", path: "/notify", label: "배포 알림", icon: "bell", grp: "관리" },
   { id: "ops", path: "/ops", label: "자동 대응", icon: "wand", grp: "관리" },
+  { id: "ai", path: "/ai", label: "AI", icon: "wand", grp: "관리" },
   // 설계 노트 is reference material, not an operating task: it sits at the end of 관리 instead of the top bar.
   { id: "notes", path: "/notes", label: "설계 노트", icon: "note", grp: "관리" },
 ] as const;
@@ -110,7 +111,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [now, setNow] = useState(Date.now());
   const [viewAs, setViewAsState] = useState<Member | null>(null);
   // ready: /access has answered once. Until then no menu is known, so pages wait instead of saying 권한 없음.
-  const [access, setAccess] = useState<{ menus: string[] | null; role: Role | null; ready?: boolean }>({ menus: [], role: null });
+  const [access, setAccess] = useState<{ menus: string[] | null; role: Role | null; mcp?: boolean; ready?: boolean }>({ menus: [], role: null });
   const [accessSeq, setAccessSeq] = useState(0);
   const reloadAccess = useCallback(() => setAccessSeq((x) => x + 1), []);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -127,7 +128,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (session?.loggedIn) api
-        .get<{ menus: string[] | null; role: Role | null }>("/access")
+        .get<{ menus: string[] | null; role: Role | null; mcp: boolean }>("/access")
         .then((a) => setAccess({ ...a, ready: true }))
         .catch(() => setAccess((a) => ({ ...a, ready: true })));
   }, [session?.loggedIn, session?.me?.email, viewAs, accessSeq]);
@@ -280,6 +281,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (id: string) =>
       id === "ops" // by role, not by group: it is about the whole of Wharfline
         ? roleCan(role, "ops")
+        : id === "ai" // the Owner sets it up; everyone makes their own API tokens once outside agents may connect
+        ? roleCan(role, "admin") || !!access.mcp
         : id === "dashboard" || access.menus === null || access.menus.includes(id === "webhooks" ? "registries" : id),
     [access, role],
   );

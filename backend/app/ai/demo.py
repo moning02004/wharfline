@@ -19,7 +19,7 @@ class Demo:
 
     def explain(self, system: str, text: str) -> Explanation:
         said = dict(re.findall(r"^(작업|버전|규칙으로 본 원인|할 수 있는 버튼): (.*)$", text, re.M))
-        log = [x for x in text.partition("<log>")[2].partition("</log>")[0].splitlines() if re.search(r"error|fail|denied|실패|fatal|unhealthy", x, re.I)]
+        log = [x for x in text.partition("<log>")[2].partition("</log>")[0].splitlines() if not x.startswith("✘") and re.search(r"error|fail|denied|실패|fatal|unhealthy", x, re.I)]
         buttons = [b.strip() for b in said.get("할 수 있는 버튼", "").split(",") if b.strip() not in ("", "없음")]
         return Explanation(what=f"{said.get('작업', '이 작업')}의 {said.get('버전', '새 버전')} 배포가 끝까지 가지 못했어요.",
                            why=said.get("규칙으로 본 원인", "") + (f" 로그의 “{log[-1].strip()[:160]}” 줄에서 알 수 있어요." if log else ""),

@@ -23,6 +23,9 @@ MASK = "••••"
 
 SECRET_NAME = r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|credential|(?<![a-z])auth(?:orization)?(?![a-z])|dsn|webhook|cookie|salt|signature)"
 NAMES_A_SECRET = re.compile(rf"{SECRET_NAME}|(?:^|_)key(?:$|_)", re.I)
+# Not a secret whatever the variable is called (TOKEN_LIMIT=1, USE_AUTH=true); as a word they would garble every version and address.
+# Written as NAME=value they are still hidden (SHAPES).
+NO_SECRET = re.compile(r"^(?:.{1,2}|true|false|yes|off|none|null)$", re.I)
 # Values so common that hiding them would only garble the text. Only for variables whose name doesn't say secret.
 ORDINARY = re.compile(r"^(?:\d{1,5}|true|false|yes|no|on|off|none|null|production|prod|staging|development|dev|test|local|localhost|127\.0\.0\.1|0\.0\.0\.0"
                       r"|debug|info|warn(?:ing)?|error|utf-?8|asia/seoul|utc|latest|main|master|web|api|app|http|https|/)$", re.I)
@@ -65,8 +68,9 @@ class Scrubber:
         found = {x for x in secrets if x and len(x) >= 4}
         for name, value in variables:
             v = (value or "").strip()
-            if NAMES_A_SECRET.search(name or "") and v:
-                found.add(v)
+            if NAMES_A_SECRET.search(name or ""):
+                if v and not NO_SECRET.match(v):
+                    found.add(v)
             elif len(v) >= 4 and v not in known and not ORDINARY.match(v):
                 found.add(v)
         # Longest first, so a value inside another doesn't leave the rest of it readable. A very short secret only as a word of its own.

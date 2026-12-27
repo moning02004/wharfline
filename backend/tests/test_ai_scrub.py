@@ -22,6 +22,12 @@ def test_variables_are_hidden_but_ordinary_words_and_public_names_stay():
     assert said == f"connect {MASK}:8080 as {MASK} in production for api-server, abcde"
 
 
+def test_a_switch_or_a_digit_is_no_secret_whatever_its_name():
+    s = Scrubber(variables=[("TOKEN_LIMIT", "1"), ("USE_AUTH", "true"), ("DB_PASSWORD", "1234")])
+    assert s.text("v1.1.0 on web-1 is true, 1234") == f"v1.1.0 on web-1 is true, {MASK}"
+    assert s.text("TOKEN_LIMIT=1") == f"TOKEN_LIMIT={MASK}"
+
+
 def test_a_secret_of_many_lines_is_hidden_line_by_line():
     s = Scrubber(secrets=["line-one-secret\nline-two-secret"])
     assert "secret" not in s.text("a line-two-secret b\nline-one-secret")

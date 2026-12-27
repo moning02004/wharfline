@@ -64,14 +64,14 @@ CAUSES = [
        "실행에 필요한 환경 변수가 빠져 있어요.", "환경 변수에 빠진 값을 넣은 뒤 다시 배포해 주세요.", "envs"),
     _c("compose", r"yaml: |invalid compose|services\.[\w.-]+ .*(?:must|not allowed)|additional propert|no configuration file provided|syntax error|파일이 없어요|파일 경로예요|no hosts matched",
        "배포 설정 파일에 잘못된 곳이 있어요.", "작업의 파일과 단계를 확인해 주세요.", "job"),
-    _c("permission", r"permission denied|operation not permitted|읽기 전용|read-only file system",
+    _c("permission", r"permission denied|operation not permitted|read-only file system",
        "서버에서 파일을 쓰거나 명령을 실행할 권한이 없어요.", "작업의 서버 계정이 그 폴더와 Docker를 쓸 수 있는지 확인해 주세요.", "job"),
     _c("dns", r"no such host|could not resolve host|temporary failure in name resolution|name or service not known",
        "서버가 인터넷 주소를 찾지 못했어요. 주소가 틀렸거나 서버의 네트워크에 문제가 있어요.", "주소를 확인하고 잠시 뒤 다시 시도해 주세요.", "inventory", True),
     _c("health", r"unhealthy|health ?check|/health|상태 확인 실패|curl: \((?:7|22|52|56)\)|\b50[234]\b.*(?:error|gateway|unavailable)|returned error: 50\d",
        "새 버전을 띄웠지만 “잘 켜졌나요?”라는 확인에 제대로 답하지 못했어요. 새 버전이 켜지다가 멈췄거나, 켜지는 데 오래 걸렸을 수 있어요.",
        "이전 버전으로 되돌린 뒤, 새 버전에서 바뀐 내용을 개발자에게 확인해 달라고 해 주세요."),
-    _c("connection", r"unreachable|연결되지 않았어요|연결하지 못했|연결할 수 있는 서버가 없|connection (?:refused|reset|timed out|closed)|i/o timeout|네트워크.*끊|broken pipe|다시 시작돼서",
+    _c("connection", r"unreachable(?!\s*=\s*0)|연결되지 않았어요|연결하지 못했|연결할 수 있는 서버가 없|connection (?:refused|reset|timed out|closed)|i/o timeout|네트워크.*끊|broken pipe|다시 시작돼서",
        "서버와 연결이 되지 않았거나 중간에 끊겼어요.", "서버가 켜져 있는지 인벤토리에서 확인해 주세요.", "inventory", True),
 ]
 
@@ -89,11 +89,14 @@ GO = {  # to: (label, page, the menu it needs)
 }
 
 
+TITLE = re.compile(r"\s*(?:\$ |(?:TASK|PLAY|RUNNING HANDLER) (?:\[|RECAP))")  # repeats a command or names a step: says nothing about what happened
+
+
 def find_cause(lines: list[str]) -> tuple[Cause | None, str]:
     """The cause and the line that shows it (its last appearance)."""
     for cause in CAUSES:
         for line in reversed(lines):
-            if not line.lstrip().startswith("$ ") and cause.pattern.search(line):  # "$ …" only repeats the command
+            if not TITLE.match(line) and cause.pattern.search(line):
                 return cause, line.strip()
     return None, ""
 

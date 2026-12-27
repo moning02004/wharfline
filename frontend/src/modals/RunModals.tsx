@@ -5,6 +5,7 @@ import { useApi, useApp } from "../lib/app";
 import { useRollbackRule } from "../lib/ops";
 import type { Build, Job, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
+import { FailureCard } from "../components/FailureCard";
 import { Icon } from "../components/Icon";
 import { EnvLink } from "./EnvModals";
 import { FileHistoryModal } from "./FileHistoryModal";
@@ -1017,6 +1018,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
           </span>
         }
       />
+      {status === "bad" && finished && <FailureCard no={no} onClose={onClose} log={logRef} />}
       <div className="grid grid-cols-[minmax(0,1fr)] md:grid-cols-[220px_minmax(0,1fr)] max-md:grid-rows-[auto_minmax(0,1fr)] flex-1 min-h-0">
         <div className="md:border-r max-md:border-b border-line p-3 flex md:flex-col gap-0.5 overflow-auto scroll-soft">
           {(run?.steps ?? []).map((name, i) => {

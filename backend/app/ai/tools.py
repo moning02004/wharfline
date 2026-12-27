@@ -302,7 +302,11 @@ def parse(tool: Tool, args: dict[str, Any]) -> Any:
 def _log(db: Session, tool: Tool, args: Any, result: str, why: str = "") -> None:
     """Every use is kept, also one that was turned down."""
     db.rollback()
-    s.log_act(db, f"AI · {tool.title}", " · ".join(x for x in (tool.about(args) if args is not None else "", why) if x)[:300], result)
+    about = tool.about(args) if args is not None else ""
+    if job_id := getattr(args, "job", ""):  # an AI may name a job by its id; people read names
+        job = db.get(m.Job, job_id)
+        about = about.replace(job_id, job.name) if job else about
+    s.log_act(db, f"AI · {tool.title}", " · ".join(x for x in (about, why) if x)[:300], result)
     db.commit()
 
 

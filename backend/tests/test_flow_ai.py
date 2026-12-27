@@ -183,7 +183,7 @@ def test_a_change_waits_for_a_click(client, job, ai):
     assert done.status_code == 200, done.text
     run = wait_run(client, done.json()["run_no"])
     assert run["tag"] == "v1.0.0" and run["by"].startswith("AI 도우미(") and run["requestedBy"] == OWNER
-    assert last_activity(20) and any(u.startswith("AI 도우미(") and a == "AI · 이전 버전으로 되돌리기" for u, a, _, _ in last_activity(20))
+    assert last_activity(20) and any(u.startswith("AI 도우미(") and a == "AI · 이전 버전으로 되돌리기" and o.startswith("ai · kit · #") for u, a, o, _ in last_activity(20))
 
 
 def test_a_protected_job_waits_for_approval_even_for_the_owner(client, job, ai):

@@ -5,6 +5,7 @@ import { useApi, useApp } from "../lib/app";
 import { since, stamp } from "../lib/time";
 import type { OpsActionRow, OpsActions, OpsMode, OpsOverview, OpsRule } from "../lib/types";
 import { ModalBody, ModalFoot, ModalHead } from "../components/Modal";
+import { EventCard } from "../components/FailureCard";
 import { Icon } from "../components/Icon";
 import { useRun } from "../modals/RunModals";
 import { Banner, Button, Card, CardHeader, Check, Chip, Dot, Empty, Field, Hint, Input, Loading, PageHeader, Seg, TableWrap, cx } from "../components/ui";
@@ -347,6 +348,7 @@ function ActionModal({ a, onClose }: { a: OpsActionRow; onClose: () => void }) {
           <Dot tone={STATES[a.state].tone}>{STATES[a.state].label}</Dot>
         </div>
         {a.reason && <p className="m-0 text-[13px] text-muted">{a.reason}</p>}
+        {e && <EventCard id={e.id} onClose={onClose} />}
         {a.checks.length > 0 && (
           <ul className="m-0 p-0 list-none flex flex-col gap-2" aria-label="확인한 조건">
             {a.checks.map((c) => (

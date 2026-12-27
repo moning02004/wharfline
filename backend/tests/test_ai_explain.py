@@ -30,6 +30,11 @@ def test_a_known_line_names_its_cause(line, key):
     assert cause and cause.key == key and shown == line
 
 
+def test_the_name_of_a_step_is_not_the_cause():
+    lines = ["TASK [레지스트리 로그인 (읽기 전용 토큰, permission denied 때)] ****", "curl: (22) The requested URL returned error: 502", "PLAY RECAP ****", "web-1 : ok=5 changed=1 unreachable=0 failed=1"]
+    assert explain.find_cause(lines)[0].key == "health" and explain.find_cause(lines[2:]) == (None, "")
+
+
 def test_the_command_itself_is_not_the_cause():
     assert explain.find_cause(["$ curl -fsS http://127.0.0.1/health", "ok"]) == (None, "")
 
