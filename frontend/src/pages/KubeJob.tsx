@@ -299,7 +299,9 @@ function PodLogModal({ job, pod, before, onClose }: { job: Job; pod: string; bef
       live = false;
     };
   }, [job.id, pod, container, previous, again]);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [log]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" }); // not returned: newer browsers answer with a promise, which React would call to clean up
+  }, [log]);
   const lines = log?.text ? log.text.replace(/\n$/, "").split("\n") : [];
   return (
     <>
