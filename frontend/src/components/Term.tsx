@@ -24,6 +24,7 @@ export const TERMS = {
   domain: ["도메인", "사람들이 서비스에 들어올 때 쓰는 주소예요. 예: shop.example.com"],
   cluster: ["클러스터", "여러 서버를 하나로 묶어 쿠버네티스가 관리하는 곳이에요. 어느 서버에서 돌릴지는 쿠버네티스가 알아서 정해요."],
   workload: ["워크로드", "클러스터 안에서 계속 켜 두는 프로그램 하나예요. 같은 프로그램을 여러 개(파드) 띄워 두고, 배포하면 하나씩 새 버전으로 바꿔요."],
+  manifest: ["매니페스트", "클러스터에 무엇을 어떻게 띄울지 적어 둔 설정 파일(yaml)이에요. 저장소에 두고, 배포할 때 읽어서 클러스터에 적용해요."],
   disk: ["디스크", "서버의 저장 공간이에요. 가득 차면 새 이미지를 받지 못해서 배포가 실패해요."],
 } satisfies Record<string, [string, string]>;
 export type TermId = keyof typeof TERMS;

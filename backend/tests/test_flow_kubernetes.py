@@ -34,6 +34,7 @@ def quick(monkeypatch):
 
     monkeypatch.setattr(rollout, "TICK", 0.02)
     monkeypatch.setattr(rollout, "LOST_AFTER", 0.3)
+    monkeypatch.setattr(rollout, "GONE_FOR", 0.2)
     monkeypatch.setattr("app.routers.kubernetes.MIN_TIMEOUT", 1)
 
 
@@ -175,7 +176,8 @@ def test_deploy_fail_and_go_back(client, kube, cluster):
     for tag, says in (("bad1", "레지스트리에 이 태그가 없어요"), ("crash1", "계속 죽어요"), ("big1", "자원이 부족해서")):
         run = deploy(client, job, tag)
         assert run["status"] == "bad" and run["failure"]["kind"] == "change", run["failure"]
-        assert says in log_text(run) and "안에 새 파드가 모두 준비되지 않았어요" in log_text(run)
+        assert says in log_text(run)
+        assert ("안에 새 파드가 모두 준비되지 않았어요" if tag == "big1" else "제한 시간 전에 끝냈어요") in log_text(run)  # room may still turn up
     now = client.get(f"/api/jobs/{job['id']}/pods").json()
     assert now["ok"] and now["tag"] == "big1" and now["pods"][0]["state"] == "resources"  # what is wrong comes first
     j = next(x for x in client.get("/api/jobs").json() if x["id"] == job["id"])
@@ -248,6 +250,22 @@ def test_a_deployers_job_is_protected(client, login, kube, cluster):
     assert client.get(f"/api/clusters/{cluster['id']}/workloads", params={"namespace": "shop"}).status_code == 403
 
 
+def test_the_log_of_the_jobs_own_pods(client, login, kube, cluster):
+    job, other = make(client, kube, cluster, "talk"), make(client, kube, cluster, "quiet")
+    url = f"/api/jobs/{job['id']}/pods"
+    r = client.get(f"{url}/talk-0/log").json()
+    assert r["container"] == "app" and "started" in r["text"]
+    assert not [x for x in ("hunter22", "pw123", "plain-env-secret") if x in r["text"]]
+    assert "남아 있지 않아요" in client.get(f"{url}/talk-0/log", params={"previous": True}).json()["note"]
+    assert client.get(f"{url}/quiet-0/log").status_code == 400  # another workload's
+    assert client.get(f"{url}/talk-0/log", params={"container": "x"}).status_code == 400
+    kube.denied.add("/log")
+    assert "pods/log" in client.get(f"{url}/talk-0/log").json()["detail"]
+    login(VIEWER)
+    assert client.get(f"{url}/talk-0/log").status_code == 403
+    assert other
+
+
 # ---------- 자동 대응 ----------
 
 def test_a_failed_deploy_goes_back_by_itself(client, kube, cluster):
@@ -292,7 +310,7 @@ def test_looking_ahead_asks_the_cluster_not_servers(client, kube, cluster):
     assert not got["blocked"] and not {"servers", "disk"} & set(got["by"])
     assert got["by"]["cluster"]["state"] == got["by"]["workload"]["state"] == "pass" and "2개가 모두" in got["by"]["workload"]["reason"]
     c = got["changes"]
-    assert c["kube"] == {"cluster": "fake", "namespace": "shop", "kind": "Deployment", "name": "seen", "container": "app"} and c["servers"] == []
+    assert c["kube"] == {"cluster": "fake", "namespace": "shop", "kind": "Deployment", "name": "seen", "container": "app", "path": "", "repo": ""} and c["servers"] == []
     assert (c["versions"][0]["from"], c["versions"][0]["to"]) == ("1.0", "1.1")
     assert {m for m, _ in kube.asked} == {"GET"} and TOKEN not in str(got)  # it only looks
 

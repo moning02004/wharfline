@@ -23,7 +23,8 @@ def of(db: Session, job: m.Job) -> dict[str, Any]:
     repo = db.scalar(select(m.Repo).where(m.Repo.name == job.repo)) if job.repo else None
     # A script job's files are kept in the job (files_ver) even when they come from a repo; a playbook's and a
     # Compose app's are fetched when the run starts, so what an earlier run used isn't known here.
-    remote = bool(repo and repo.kind == "git" and (job.script is None or job.compose))
+    # A cluster's manifests are kept with each run (Run.manifests), and going back applies those.
+    remote = bool(repo and job.deploy_kind != "kubernetes" and repo.kind == "git" and (job.script is None or job.compose))
     return {"files": job.files_ver, "env": f"{env.name} v{env.ver}" if env else "",
             "setup": hashlib.sha256(json.dumps(setup, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16], "remote": remote}
 

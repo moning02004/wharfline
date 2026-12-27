@@ -1,6 +1,7 @@
 """Clusters (리소스 › 클러스터) and the jobs that deploy to them. Runs, approvals and the rest of a job go through
 routers/deploy.py like any other job's."""
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -10,12 +11,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import buildrepos, crypto, githooks
+from .. import buildrepos, crypto, executor, githooks
 from .. import models as m
 from .. import store as s
 from ..db import get_db
 from ..deps import build_scope, require, require_login, require_sudo, viewer
-from ..k8s import check, client, state
+from ..k8s import apply, check, client, logs, manifests, state
 from ..ops import loop
 from .deploy import (NO_EDIT, EditorsIn, LinkIn, check_auto_delay, check_editors, check_hook_rule, check_links, check_name, job_view,
                      seen_job)
@@ -184,11 +185,20 @@ class KubeIn(BaseModel):
     name: str
     container: str
     timeout: int = 300  # seconds a rollout may take
+    mode: str = Field(default="image", pattern="^(image|manifest)$")  # manifest: a deploy applies the yaml in `path` of the repo
+    path: str = ""
+
+
+class GitIn(BaseModel):
+    url: str
+    branch: str = "main"
+    key: str = ""
 
 
 class KubeJobIn(BaseModel):
     name: str
     kube: KubeIn
+    git: GitIn | None = None  # mode "manifest": where the yaml is
     hook: bool = False
     hookRule: str = "v"
     autoDelay: int | None = None
@@ -198,7 +208,78 @@ class KubeJobIn(BaseModel):
     links: list[LinkIn] | None = None  # None: none on create, keep the saved ones on edit
 
 
-def check_kube(db: Session, k: KubeIn, before: m.Job | None) -> tuple[dict, str, str]:
+TARGET = ("cluster", "namespace", "kind", "name", "container", "mode", "path")
+
+
+def same_target(a: dict, b: dict) -> bool:
+    return all(a.get(x) == b.get(x) for x in TARGET)
+
+
+def git_repo(db: Session, g: GitIn) -> tuple[dict, str]:
+    """(what git needs to read it, branch), with the login the job will have (routers/deploy.py git_playbooks)."""
+    url, branch = g.url.strip(), g.branch.strip() or "main"
+    if not s.GIT_URL_RE.match(url):
+        raise HTTPException(400, "저장소 주소를 확인해 주세요. 예: https://github.com/org/deploy.git")
+    if not s.BRANCH_RE.match(branch):
+        raise HTTPException(400, "브랜치 이름을 확인해 주세요. 예: main")
+    known = db.scalar(select(m.Repo).where(m.Repo.url == url, m.Repo.branch == branch))
+    key, auth = (s.repo_key(db, known), known.auth) if known else s.repo_key_for(db, url, g.key.strip())
+    return executor.git_access("", url, branch, auth, key), branch
+
+
+def read_yaml(repo: dict, refs: list[str], path: str) -> manifests.Found:
+    """In a request's own thread, with nothing held in the database."""
+    try:
+        return asyncio.run(manifests.read(repo, refs, path))
+    except manifests.ManifestError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+def check_manifest(db: Session, k: KubeIn, g: GitIn | None, before: m.Job | None, new: dict) -> tuple[dict, str, str]:
+    """check_kube for a job that applies yaml: the app is one of those in the yaml, and may not be in the cluster yet."""
+    if g is None:
+        raise HTTPException(400, "yaml이 있는 저장소를 골라 주세요.")
+    try:
+        new["path"] = manifests.clean_path(k.path)
+    except manifests.ManifestError as e:
+        raise HTTPException(400, str(e)) from e
+    repo, branch = git_repo(db, g)
+    was = before.playbook_repo if before else None
+    if before and was and same_target(before.kube, new) and (was.url, was.branch) == (repo["url"], branch):
+        return new, before.image, before.tag_now
+    conn = get_cluster(db, k.cluster).connection()
+    got = read_yaml(repo, [branch], new["path"])
+    try:
+        objects = manifests.check(got.objects, k.namespace)
+    except manifests.ManifestError as e:
+        raise HTTPException(400, str(e)) from e
+    main = next((o for o in objects if (o["kind"], o["metadata"]["name"]) == (k.kind, k.name)), None)
+    image = state.container_image(main, k.container) if main else None
+    if not image:
+        raise HTTPException(400, f"{new['path']} 폴더에 {k.kind} {k.name}(컨테이너 {k.container})이(가) 없어요.")
+    if not (ref := manifests.repo_of(image)):
+        raise HTTPException(400, f"{k.name}의 이미지 이름을 읽을 수 없어요: {image[:120]}")
+    try:
+        live = state.container_image(client.Kube(conn).workload(new), k.container) or ""
+    except client.KubeError as e:
+        if e.kind != "missing":
+            raise HTTPException(400, f"{e}.") from e
+        live = ""  # the first deploy makes it
+    bare = live.partition("@")[0]
+    return new, ref, s.parse_image(bare)[1] if manifests.repo_of(live) == ref and ":" in bare.rsplit("/", 1)[-1] else "-"
+
+
+def link_repo(db: Session, job: m.Job, body: KubeJobIn) -> None:
+    """The repo is linked to the job when it applies yaml, and shown under 레포 like any other."""
+    if body.kube.mode != "manifest":
+        job.repo, job.book = None, None
+        return
+    r = s.ensure_git_repo(db, body.git.url, body.git.branch, body.git.key.strip())
+    db.flush()
+    job.repo, job.book = r.name, job.kube["path"]
+
+
+def check_kube(db: Session, k: KubeIn, before: m.Job | None, git: GitIn | None = None) -> tuple[dict, str, str]:
     """(Job.kube, image ref, the tag set on the workload now). The image is the container's own, so nobody types it.
     An edit that leaves the target alone doesn't ask the cluster, which may be away."""
     c = get_cluster(db, k.cluster)
@@ -206,12 +287,14 @@ def check_kube(db: Session, k: KubeIn, before: m.Job | None) -> tuple[dict, str,
         raise HTTPException(400, f"제한 시간은 {MIN_TIMEOUT}초에서 {MAX_TIMEOUT // 60}분 사이로 적어 주세요.")
     if not KUBE_NAME.match(k.namespace) or not KUBE_NAME.match(k.name) or not KUBE_NAME.match(k.container):
         raise HTTPException(400, "네임스페이스, 워크로드, 컨테이너를 골라 주세요.")
-    new = k.model_dump()
-    if before and before.kube and all(before.kube[x] == new[x] for x in ("cluster", "namespace", "kind", "name", "container")):
+    new = k.model_dump(exclude=set() if k.mode == "manifest" else {"mode", "path"})
+    if k.mode != "manifest" and before and before.kube and same_target(before.kube, new):
         return new, before.image, before.tag_now
     for j in jobs_on(db, k.cluster):  # two jobs on one container would undo each other's versions
         if (not before or j.id != before.id) and all(j.kube[x] == new[x] for x in ("namespace", "kind", "name", "container")):
             raise HTTPException(400, f"이 컨테이너는 배포 작업 '{j.name}'에서 이미 배포하고 있어요.")
+    if k.mode == "manifest":
+        return check_manifest(db, k, git, before, new)
     try:
         w = client.Kube(c.connection()).workload(new)
     except client.KubeError as e:
@@ -229,12 +312,13 @@ def create_kube_job(body: KubeJobIn, db: Session = Depends(get_db), scope: set[s
     if not s.can(me, "run_protected"):
         body.protected, body.hook, body.hookRule, body.autoDelay = True, False, "v", None  # as for any job a Deployer makes
     name = check_name(db, body.name)
-    kube, ref, tag = check_kube(db, body.kube, None)
+    kube, ref, tag = check_kube(db, body.kube, None, body.git)
     s.ensure_image(db, ref, "latest" if tag == "-" else tag, pushed="클러스터에서 확인")
     db.flush()
     job = m.Job(id=s.new_id("j"), name=name, deploy_kind="kubernetes", kube=kube, image=ref, tag_now=tag, extra_images=[], inventory="", targets=[], env="",
                 hook=body.hook, hook_rule=check_hook_rule(body.hookRule), auto_delay=check_auto_delay(body.autoDelay), protected=body.protected,
                 rollback=body.rollback, editors=check_editors(db, body.editors), created_by=me.email if me else None, links=check_links(body.links or []))
+    link_repo(db, job, body)
     refs = buildrepos.refs_of(ref, [])
     job.build_repos = githooks.with_known(db, [], refs, refs)
     db.add(job)
@@ -256,8 +340,9 @@ def update_kube_job(job_id: str, body: KubeJobIn, db: Session = Depends(get_db),
     if not s.can(me, "run_protected"):  # Deployers can't change 운영 보호 or 자동 배포
         body.protected, body.hook, body.hookRule, body.autoDelay = job.protected, job.hook, job.hook_rule, job.auto_delay
     name = check_name(db, body.name, self_id=job.id)
-    kube, ref, tag = check_kube(db, body.kube, job)
-    moved = any(kube[k] != job.kube[k] for k in kube if k != "timeout")
+    was = job.playbook_repo
+    kube, ref, tag = check_kube(db, body.kube, job, body.git)
+    moved = not same_target(kube, job.kube) or bool(body.kube.mode == "manifest" and was and (was.url, was.branch) != (body.git.url.strip(), body.git.branch.strip() or "main"))
     if moved and db.scalar(select(m.Run.no).where(m.Run.job_id == job.id, m.Run.status.in_(("run", "approval", "queued"))).limit(1)):
         raise HTTPException(400, "배포가 진행 중이거나 승인이나 차례를 기다리고 있어서 대상을 바꿀 수 없어요.")
     if moved:
@@ -267,6 +352,7 @@ def update_kube_job(job_id: str, body: KubeJobIn, db: Session = Depends(get_db),
             refs = buildrepos.refs_of(ref, [])
             job.build_repos = githooks.with_known(db, buildrepos.refit(job.build_repos, ref, []), refs, refs)
     job.name, job.kube, job.image, job.tag_now = name, kube, ref, tag
+    link_repo(db, job, body)
     job.hook, job.hook_rule, job.auto_delay = body.hook, check_hook_rule(body.hookRule), check_auto_delay(body.autoDelay)
     job.protected, job.rollback, job.editors = body.protected, body.rollback, check_editors(db, body.editors)
     if body.links is not None:
@@ -278,6 +364,67 @@ def update_kube_job(job_id: str, body: KubeJobIn, db: Session = Depends(get_db),
         check.one(kube["cluster"])
         db.expire_all()
     return job_view(db, job, scope, who)
+
+
+class ManifestIn(GitIn):
+    path: str = ""  # empty: the likeliest folder
+    namespace: str = "default"
+
+
+@router.post("/kube-manifests")
+def read_manifests(body: ManifestIn, db: Session = Depends(get_db)):
+    """For the job form: the repo's folders with Kubernetes yaml, and what is in one of them. Asks no cluster, saves nothing."""
+    me = s.current_member(db)
+    if not s.can(me, "job_create") and not s.can(me, "job_edit"):
+        raise HTTPException(403, s.NO_PERM)
+    if not KUBE_NAME.match(body.namespace):
+        raise HTTPException(400, "네임스페이스를 먼저 골라 주세요.")
+    repo, branch = git_repo(db, body)
+    db.close()  # not held while git runs
+    got, objects, error = read_yaml(repo, [branch], body.path), [], ""
+    try:
+        objects = manifests.check(got.objects, body.namespace)
+    except manifests.ManifestError as e:
+        error = str(e)
+    if not error and not (works := manifests.workloads(objects)):
+        error = "이 폴더에 Deployment나 StatefulSet이 없어요. 앱이 들어 있는 폴더를 골라 주세요."
+    return {"commit": got.commit, "folders": got.folders, "path": got.path, "kustomize": got.kustomize, "error": error,
+            "objects": [{"kind": o["kind"], "name": o["metadata"]["name"]} for o in objects], "workloads": [] if error else works}
+
+
+class PreviewIn(BaseModel):
+    tag: str
+
+
+@router.post("/jobs/{job_id}/kube-preview", dependencies=[Depends(require("run"))])
+def preview(job_id: str, body: PreviewIn, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """What deploying this version would change, by a dry run in the cluster. Changes nothing."""
+    job = seen_job(db, job_id, who)
+    if job.deploy_kind != "kubernetes" or job.kube.get("mode") != "manifest":
+        raise HTTPException(400, "매니페스트를 적용하는 작업이 아니에요.")
+    tag = body.tag.strip()
+    if not s.TAG_RE.match(tag):
+        raise HTTPException(400, "버전을 골라 주세요.")
+    plan, kube, image = executor.Plan(no=0, kind="kubernetes", job_name=job.name, steps=[]), job.kube, job.image
+    if job.playbook_repo is None:
+        raise HTTPException(400, "이 작업의 저장소가 지워졌어요. 작업을 편집해서 다시 연결해 주세요.")
+    try:
+        executor._plan_repo(db, plan, job.playbook_repo)
+        conn = get_cluster(db, kube["cluster"]).connection()
+    except (executor.PlanError, crypto.CryptoError) as e:
+        raise HTTPException(400, str(e)) from e
+    db.close()  # not held while git and the cluster answer
+    got = read_yaml(plan.repo, apply.refs_for(tag, plan.repo["branch"]), kube["path"])
+    try:
+        objects = manifests.check(got.objects, kube["namespace"])
+        manifests.pin(objects, image, f"{image}:{tag}")
+        looks = apply.look(client.Kube(conn), objects, loose=True)
+    except manifests.ManifestError as e:
+        raise HTTPException(400, str(e)) from e
+    except client.KubeError as e:
+        raise HTTPException(400, f"{e}.") from e
+    return {"tag": tag, "ref": got.ref, "commit": got.commit, "path": got.path, "kustomize": got.kustomize, "note": apply.note(looks),
+            "items": [{k: x[k] for k in ("kind", "name", "what", "changes", "error")} for x in looks]}
 
 
 @router.get("/jobs/{job_id}/pods")
@@ -300,3 +447,17 @@ def job_pods(job_id: str, db: Session = Depends(get_db), who: m.Member | None = 
         return {**empty, "error": "저장된 접속 정보를 풀 수 없어요."}
     name = seen["image"].partition("@")[0].rsplit("/", 1)[-1]
     return {**seen, "ok": True, "error": "", "tag": name.partition(":")[2]}
+
+
+@router.get("/jobs/{job_id}/pods/{pod}/log", dependencies=[Depends(require("run"))])
+def pod_log(job_id: str, pod: str, container: str = "", previous: bool = False, db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """The last lines of a pod's log, secrets hidden (k8s/logs.py). An app's log may say more than a deploy's: not for Viewers."""
+    job = seen_job(db, job_id, who)
+    if job.deploy_kind != "kubernetes":
+        raise HTTPException(400, "쿠버네티스 작업이 아니에요.")
+    kube, conn = job.kube, get_cluster(db, job.kube["cluster"]).connection()
+    db.close()  # not held while the cluster answers
+    try:
+        return logs.read(client.Kube(conn), kube, pod, container, previous)
+    except client.KubeError as e:
+        raise HTTPException(400, f"{e}.") from e

@@ -4,7 +4,7 @@ import { useApi, useApp } from "../lib/app";
 import { RunTrigger, useRollbackRule } from "../lib/ops";
 import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
-import { ApprovalButtons, PlaybookLine, shortImage, useRun } from "../modals/RunModals";
+import { ApprovalButtons, PlaybookLine, kubeMethod, shortImage, useRun } from "../modals/RunModals";
 import { BuildBadge, DEPLOY_STAGE, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { openAssistant } from "../components/Assistant";
 import { Icon, type IconName } from "../components/Icon";
@@ -14,7 +14,7 @@ import { FileHistoryModal } from "../modals/FileHistoryModal";
 import { api, errMsg } from "../lib/api";
 import { since, stamp } from "../lib/time";
 import { ConfirmDelete } from "./Resources";
-import { PodCard } from "./KubeJob";
+import { ManifestCard, PodCard } from "./KubeJob";
 import { copyText } from "../modals/ResourceModals";
 import { claudeSetupPrompt } from "../lib/claudeSetup";
 import { HostTable, TargetCell, countDeployable } from "../components/Targets";
@@ -294,7 +294,7 @@ export function AddJobModal({ onClose }: { onClose: () => void }) {
       to: "/jobs/new-kubernetes",
       icon: "cluster",
       title: "쿠버네티스 배포 추가",
-      desc: "클러스터에 떠 있는 앱의 이미지 버전을 바꿔요.",
+      desc: "클러스터에 있는 앱의 이미지 버전을 바꾸거나, 저장소의 yaml을 적용해요.",
       eg: "예: Deployment, StatefulSet",
     },
     {
@@ -656,7 +656,7 @@ export function JobDetail() {
             <KV
               labelWidth={96}
               items={[
-                [<Term k="playbook">방법</Term>, j.kube ? "쿠버네티스 · 이미지 버전 바꾸기" : <PlaybookLine job={j} />],
+                [<Term k="playbook">방법</Term>, j.kube ? kubeMethod(j.kube) : <PlaybookLine job={j} />],
                 [<Term k="image" />, <ImageCell job={j} />],
                 [
                   <Term k="inventory">대상</Term>,
@@ -750,6 +750,7 @@ export function JobDetail() {
         </Card>
       </div>
 
+      {j.kube?.mode === "manifest" && <ManifestCard job={j} />}
       {j.kube && <PodCard job={j} />}
       <ImageBuilds job={j} />
       {(j.buildRepos?.length ?? 0) > 0 && <ClaudeSetupCard />}

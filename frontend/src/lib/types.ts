@@ -139,6 +139,32 @@ export interface KubeTarget {
   container: string;
   /** seconds a rollout may take */
   timeout: number;
+  /** "manifest": a deploy applies the yaml in `path` of the job's repo. Absent: only the image changes. */
+  mode?: "image" | "manifest";
+  path?: string;
+}
+
+/** POST /kube-manifests: a repo's folders with Kubernetes yaml, and what one of them holds. */
+export interface KubeManifests {
+  commit: string;
+  folders: string[];
+  path: string;
+  kustomize: boolean;
+  /** Why this folder can't be deployed; empty when it can. */
+  error: string;
+  objects: { kind: string; name: string }[];
+  workloads: KubeWorkload[];
+}
+
+/** POST /jobs/{id}/kube-preview: what deploying a version would change. */
+export interface KubePreview {
+  tag: string;
+  ref: string;
+  commit: string;
+  path: string;
+  kustomize: boolean;
+  note: string;
+  items: { kind: string; name: string; what: "new" | "changed" | "same" | ""; changes: string[]; error: string }[];
 }
 
 export interface KubeWorkload {
@@ -147,6 +173,16 @@ export interface KubeWorkload {
   want: number;
   ready: number;
   containers: { name: string; image: string }[];
+}
+
+/** GET /jobs/{id}/pods/{pod}/log. note: why there is no text. */
+export interface PodLog {
+  pod: string;
+  container: string;
+  containers: { name: string; restarts: number }[];
+  previous: boolean;
+  text: string;
+  note: string;
 }
 
 /** GET /jobs/{id}/pods: a Kubernetes job's workload right now. */
@@ -308,7 +344,7 @@ export interface Preflight {
     servers: string[];
     inventory: string;
     /** A job that deploys to a cluster: where to. Its `servers` is empty. */
-    kube: { cluster: string; namespace: string; kind: string; name: string; container: string } | null;
+    kube: { cluster: string; namespace: string; kind: string; name: string; container: string; /** The folder whose yaml it applies; "" when only the image changes. */ path: string; repo: string } | null;
     env: { state: "none" | "same" | "changed" | "unknown"; text: string; names: string[] };
     also: string[];
     approval: { needed: boolean; protected: boolean; text: string };

@@ -21,6 +21,7 @@ class Seen:
     away: str = ""  # why the cluster can't be used; "" when it answered
     unsure: str = ""  # it answered something that says neither yes nor no
     refused: str = ""  # why this workload can't be deployed to
+    new: str = ""  # the workload isn't there yet and the deploy makes it (a job that applies manifests)
     ready: int | None = None
     want: int | None = None
 
@@ -44,10 +45,13 @@ def ask(conn: dict[str, Any] | Seen, t: dict[str, Any]) -> Seen:
     except KubeError as e:
         if e.kind in ("connect", "lost", "auth"):
             return Seen(away=str(e))
+        if e.kind == "missing" and t.get("mode") == "manifest":
+            return Seen(new=f"{t['kind']} {t['name']}")
         if e.kind == "missing":
             return Seen(refused=f"{t['namespace']} 네임스페이스에 {t['kind']} {t['name']}이(가) 없어요")
         return Seen(refused=str(e)) if e.kind == "forbidden" else Seen(unsure=str(e))
-    if why := rollout.cannot(w, t, state.container_image(w, t["container"])):
+    # What applying the yaml would change is asked by a dry run in the deploy itself (apply.py), before anything is touched.
+    if t.get("mode") != "manifest" and (why := rollout.cannot(w, t, state.container_image(w, t["container"]))):
         return Seen(refused=why)
     now = state.summary(w, t["container"])
     return Seen(ready=now["ready"], want=now["want"])
@@ -59,4 +63,6 @@ def last(db: Session, job: m.Job) -> Seen:
     if why := CLUSTERS.trouble(c):
         return Seen(away=why)
     now = ((c.info or {}).get("workloads") or {}).get(state.key_of(job.kube))
+    if not now and job.kube.get("mode") == "manifest":
+        return Seen(new=f"{job.kube['kind']} {job.kube['name']}")
     return Seen(ready=now["ready"], want=now["want"]) if now else Seen(unsure="아직 클러스터에서 확인하지 못했어요")

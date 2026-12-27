@@ -94,6 +94,11 @@ export function PreflightPanel({ data, error, rollback, kube, onRetry }: { kube?
                   </span>
                 </Row>
               )}
+              {c.kube?.path && (
+                <Row label="설정" k="manifest">
+                  {rollback ? "그 버전을 배포할 때 적용한 yaml을 그대로 다시 적용해요" : <>{c.kube.repo} 저장소의 <span className="font-mono">{c.kube.path}</span> 폴더를 새로 읽어 적용해요</>}
+                </Row>
+              )}
               {!c.kube && <Row label="서버" k="inventory">
                 {c.servers.length ? (
                   <>

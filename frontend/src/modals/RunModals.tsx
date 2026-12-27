@@ -3,7 +3,7 @@ import { hostState } from "../components/Targets";
 import { ApiError, api, errMsg } from "../lib/api";
 import { useApi, useApp } from "../lib/app";
 import { useRollbackRule } from "../lib/ops";
-import type { Build, Job, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
+import type { Build, Job, KubeTarget, RepoCheck, RunDetail, RunEvent, Status } from "../lib/types";
 import { PreflightPanel, usePreflight } from "../components/Preflight";
 import { stepLabel } from "../lib/steps";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
@@ -19,6 +19,9 @@ const TAG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const CUSTOM_TAG = "\u0000custom";
 
 /** Where a job's playbook comes from: the repo and the path inside it, or the built-in one. */
+/** How a job that deploys to a cluster does it. */
+export const kubeMethod = (k: KubeTarget) => `쿠버네티스 · ${k.mode === "manifest" ? "매니페스트 적용" : "이미지 버전 바꾸기"}`;
+
 export function PlaybookLine({ job }: { job: Job }) {
   const pb = job.playbook;
   if (pb.kind === "script")
@@ -601,7 +604,7 @@ function ConfirmRun({
                 ? [
                     ["배포 대상", `${job.inventory} 클러스터 · ${job.kube.namespace}`],
                     ["워크로드", `${job.kube.kind} ${job.kube.name} · 컨테이너 ${job.kube.container}`],
-                    ["배포 방법", "쿠버네티스 · 이미지 버전 바꾸기"],
+                    ["배포 방법", kubeMethod(job.kube)],
                     ["기다리는 시간", `새 버전이 다 뜰 때까지 최대 ${Math.round(job.kube.timeout / 6) / 10}분`],
                   ]
                 : [

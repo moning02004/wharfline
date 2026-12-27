@@ -216,6 +216,8 @@ def _run(db: Session, who: m.Member, job: m.Job, title: str, tag: str, extra: di
     groups = list(job.targets or []) if groups is None else groups
     if job.deploy_kind == "kubernetes":
         lines = [f"클러스터 {deployers.of(job).place(db, job.to_dict())}의 {job.kube['namespace']} 네임스페이스, {job.kube['kind']} {job.kube['name']}"]
+        if job.kube.get("mode") == "manifest":
+            lines.append("되돌릴 때는 그 버전을 배포할 때 적용한 설정(yaml)을 그대로 다시 적용해요." if rollback else f"저장소 {job.repo or '(지워짐)'}의 {job.kube['path']} 폴더에 있는 설정(yaml)도 함께 적용해요.")
     else:
         hosts = s.target_hosts(s.inv_of(db, job.to_dict()), groups)
         ready = [h["name"] for h in hosts if not s.host_skip(h)]

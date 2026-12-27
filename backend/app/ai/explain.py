@@ -91,6 +91,12 @@ VERIFY_CAUSES = [
 
 # What a deploy to Kubernetes says when it fails (app/k8s: state.py, rollout.py, client.py).
 KUBE_CAUSES = [
+    _c("manifest_kept", r"매니페스트 기록이 없어서 되돌릴 수 없어요",
+       "그 버전을 이 자리에 배포했을 때의 설정(yaml) 기록이 없어서 똑같이 되돌릴 수 없었어요.", "배포하기에서 그 버전을 고르면, 지금 저장소에 있는 설정으로 배포할 수 있어요."),
+    _c("manifest_repo", r"저장소를 받지 못했어요|저장소가 지워졌어요|저장소에 .* (?:브랜치|폴더)가 없어요|fatal: (?:could not read|authentication failed|repository .* not found)",
+       "배포할 설정(yaml)을 Git 저장소에서 가져오지 못했어요.", "저장소 주소와 브랜치, 폴더, 등록한 키가 아직 맞는지 확인해 주세요.", "repos"),
+    _c("manifest_fixed", r"바꿀 수 없는 항목이에요|Job은 한 번 만들면",
+       "이미 만들어 둔 것 중에 쿠버네티스가 나중에 바꾸지 못하게 하는 항목이 있어요.", "개발자에게 이 줄을 보여 주세요. 이름을 바꾸거나, 지우고 새로 만들어야 해요."),
     _c("registry_auth", r"레지스트리가 로그인을 요구해요",
        "클러스터가 이미지를 받으려고 했지만, 이미지 저장소(레지스트리)가 로그인을 요구했어요. 클러스터에 등록한 로그인 정보가 없거나 만료됐을 수 있어요.",
        "클러스터를 관리하는 사람에게 레지스트리 로그인 정보(imagePullSecrets)를 확인해 달라고 해 주세요.", "clusters"),
@@ -110,6 +116,8 @@ KUBE_CAUSES = [
        "클러스터에 남은 자리(CPU나 메모리)가 모자라서 새 버전을 띄우지 못했어요.", "클러스터를 관리하는 사람에게 자원을 늘리거나 안 쓰는 것을 줄여 달라고 해 주세요.", "clusters"),
     _c("node", r"들어갈 수 있는 노드가 없어요|파드를 만들지 못했어요",
        "클러스터 안에 새 버전을 띄울 수 있는 자리를 찾지 못했어요. 클러스터의 규칙이나 노드(서버) 상태 때문일 수 있어요.", "클러스터를 관리하는 사람에게 이 화면을 보여 주세요.", "clusters"),
+    _c("manifest_refused", r"아무것도 적용하지 않았어요|^✘ .*(?:적용하지 않아요|받지 않아요|적용할 수 없|쓸 수 없|yaml|kustom|네임스페이스가 .*적혀|이 폴더에|리소스가 \d+개|파일만 쓸 수)",
+       "저장소의 설정(yaml)에 클러스터가 받아 주지 않거나 읽을 수 없는 내용이 있어요. 그래서 아무것도 바꾸지 않았어요.", "개발자에게 로그의 빨간 줄을 보여 주고, 저장소의 설정을 고쳐 달라고 해 주세요."),
     _c("workload", r"네임스페이스에 .*없어요|에 컨테이너 .*없어요|워크로드가 지워졌어요",
        "배포할 대상(워크로드)이 클러스터에 없어요. 이름이 바뀌었거나 지워졌을 수 있어요.", "작업 편집에서 네임스페이스와 워크로드를 다시 골라 주세요.", "job"),
     _c("workload_setup", r"롤아웃이 멈춰 있어요|OnDelete라",
@@ -149,6 +157,11 @@ GO = {  # to: (label, page, the menu it needs)
 }
 
 
+# The runner's own step names, as the screen shows them (frontend lib/steps.ts).
+STEPS = {"준비": "배포 준비", "플레이북 가져오기": "배포 방법 가져오기", "서버 연결": "서버에 연결", "파일 올리기": "배포 파일 보내기", ".env 전송": "설정값(.env) 보내기",
+         "레지스트리 로그인": "이미지 저장소에 로그인", "플레이북 실행": "서버에서 배포 실행", "클러스터 연결": "클러스터에 연결", "이미지 바꾸기": "새 버전으로 바꾸기",
+         "매니페스트 읽기": "설정(yaml) 가져오기", "바뀌는 것 확인": "바뀌는 것 미리 확인", "적용하기": "클러스터에 적용", "롤아웃 지켜보기": "새 버전이 다 뜨는지 확인",
+         "마무리": "정리하고 마치기", "배포 후 확인": "잘 떴는지 확인"}
 TITLE = re.compile(r"\s*(?:\$ |(?:TASK|PLAY|RUNNING HANDLER) (?:\[|RECAP))")  # repeats a command or names a step: says nothing about what happened
 
 
@@ -214,7 +227,7 @@ def run_card(db: Session, rec: m.Run, who: m.Member | None, scrub: Scrubber) -> 
     cause, line = find_cause(lines, KUBE_CAUSES if kube else VERIFY_CAUSES + CAUSES if checking else CAUSES)
     state = {**STATE, **(KUBE_STATE if kube else VERIFY_STATE if checking else {})}
     kind, step, hosts = failure.get("kind", ""), failure.get("step", ""), failure.get("hosts") or []
-    where = f" “{step}” 단계에서" if step else ""
+    where = f" “{STEPS.get(step, step)}” 단계에서" if step else ""
     on = f" ({', '.join(hosts[:3])}{f' 외 {len(hosts) - 3}대' if len(hosts) > 3 else ''})" if hosts else ""
     version = act.version(rec)
     what = f"{rec.job}에 {version}{act.josa(version)} 배포하다가{where} 실패했어요{on}. " if version != rec.job else f"{rec.job} 배포가{where} 실패했어요{on}. "

@@ -6,17 +6,26 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import crypto, executor
 from .. import models as m
 from ..deployers import Reach
-from . import check, rollout
+from . import apply, check, rollout
 from .state import key_of
 
 
 def place_text(t: dict[str, Any]) -> str:
     return f"{t['namespace']} · {t['name']}"
+
+
+def going_back(db: Session, no: int) -> bool:
+    """Is this run a 되돌리기, by a person or by 자동 대응? A retry is what it tries again."""
+    rec = db.get(m.Run, no)
+    while rec is not None and rec.origin == "retry":
+        rec = db.scalar(select(m.Run).where(m.Run.job_id == rec.job_id, m.Run.no < rec.no).order_by(m.Run.no.desc()).limit(1))
+    return rec is not None and (rec.origin == "rollback" or rec.trigger == "되돌리기")
 
 
 class Clusters:
@@ -55,7 +64,7 @@ class Clusters:
         return False  # a cluster is only there when someone registered one
 
     def steps(self, db: Session, job: dict) -> list[str]:
-        return list(rollout.STEPS)
+        return list(apply.STEPS if job["kube"].get("mode") == "manifest" else rollout.STEPS)
 
     def plan(self, db: Session, job: dict, groups: list[str], no: int, tag: str, head: list[executor.Line]) -> executor.Plan:
         t = job["kube"]
@@ -77,16 +86,39 @@ class Clusters:
         except crypto.CryptoError as e:
             plan.error = f"암호화된 접속 정보를 풀지 못했어요: {e}"
         plan.deploy = deploy
+        if t.get("mode") == "manifest" and not plan.error:
+            self._manifests(db, plan, job, tag)
         return plan
+
+    @staticmethod
+    def _manifests(db: Session, plan: rollout.KubePlan, job: dict, tag: str) -> None:
+        """Where the yaml comes from: the repo, or for going back, what the last good run of that version applied."""
+        plan.image, plan.tag, t = job["image"], tag, job["kube"]
+        if going_back(db, plan.no):
+            plan.kept = db.scalar(select(m.Run.manifests).where(m.Run.job_id == job["id"], m.Run.tag == tag, m.Run.status == "ok", m.Run.manifests.is_not(None))
+                                  .order_by(m.Run.no.desc()).limit(1))
+            if not plan.kept or (plan.kept["cluster"], plan.kept["namespace"]) != (t["cluster"], t["namespace"]):
+                plan.error = f"{tag}을(를) 이 자리에 배포했을 때의 매니페스트 기록이 없어서 되돌릴 수 없어요. 배포하기에서 {tag}을(를) 고르면 지금 저장소의 yaml로 배포해요."
+            return
+        row = db.get(m.Job, job["id"])
+        if row is None or row.playbook_repo is None:
+            plan.error = "이 작업의 저장소가 지워졌어요. 작업을 편집해서 다시 연결해 주세요."
+            return
+        try:
+            executor._plan_repo(db, plan, row.playbook_repo)
+        except (executor.PlanError, crypto.CryptoError) as e:
+            plan.error = str(e)
 
     def describe(self, db: Session, job: dict, groups: list[str]) -> str:
         t = job["kube"]
+        if t.get("mode") == "manifest":
+            return f"{self.place(db, job)} / {t['namespace']} → {job['playbook']['repo']} 저장소의 {t['path']} 폴더 (앱 {t['name']})"
         return f"{self.place(db, job)} / {t['namespace']} → {t['kind']} {t['name']} (컨테이너 {t['container']})"
 
 
 async def deploy(plan: executor.Plan, out: executor.Out) -> bool:
     try:
-        return await rollout.run(plan, out)
+        return await (apply.run if plan.target.get("mode") == "manifest" else rollout.run)(plan, out)
     finally:  # the lists show the new state right away, not at the next check
         asyncio.get_running_loop().run_in_executor(None, check.one, plan.target["cluster"])
 

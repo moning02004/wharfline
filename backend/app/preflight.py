@@ -165,6 +165,8 @@ def cluster(db: Session, job: m.Job, seen: clusters.Seen) -> list[dict[str, Any]
     what = f"{job.kube['kind']} {job.kube['name']}"
     if seen.refused:
         out.append(item("workload", label, "block", seen.refused, "작업 편집에서 네임스페이스와 워크로드를 확인하거나, 클러스터를 관리하는 사람에게 알려 주세요."))
+    elif seen.new:
+        out.append(item("workload", label, "pass", f"{seen.new}은(는) 아직 없어요. 이번 배포가 새로 만들어요"))
     elif not seen.want:
         out.append(item("workload", label, "warn", f"{what}의 파드 수가 0이에요", "배포해도 뜨는 파드가 없어요. 서비스를 켜려면 파드 수를 늘려 주세요."))
     elif (seen.ready or 0) < seen.want:
@@ -178,6 +180,8 @@ def cluster(db: Session, job: m.Job, seen: clusters.Seen) -> list[dict[str, Any]
 
 def settings(db: Session, job: m.Job) -> dict[str, Any] | None:
     """Only when something the job points at is gone."""
+    if job.deploy_kind == "kubernetes" and job.kube.get("mode") == "manifest" and job.playbook_repo is None:
+        return item("settings", "작업 설정이 맞나요", "block", "이 작업의 저장소가 지워졌어요", "작업 편집에서 저장소를 다시 연결해 주세요.")
     if job.env and not db.scalar(select(m.EnvSet.id).where(m.EnvSet.name == job.env)):
         return item("settings", "작업 설정이 맞나요", "block", f"연결된 환경 변수 세트 {job.env}이(가) 없어요", "작업 편집에서 환경 변수를 다시 골라 주세요.")
     return None
@@ -288,7 +292,8 @@ def changes(db: Session, job: m.Job, groups: list[str], tag: str, extra: dict[st
     then, now = last.config if last else None, jobconfig.of(db, job)
     inv, hosts = targets(db, job, groups)
     user = job.run_user or (inv.ssh_user if inv else "")
-    kube = {**{k: job.kube[k] for k in ("namespace", "kind", "name", "container")}, "cluster": deployers.of(job).place(db, j)} if job.deploy_kind == "kubernetes" else None
+    kube = {**{k: job.kube[k] for k in ("namespace", "kind", "name", "container")}, "cluster": deployers.of(job).place(db, j),
+            "path": job.kube.get("path", "") if job.kube.get("mode") == "manifest" else "", "repo": job.repo or ""} if job.deploy_kind == "kubernetes" else None
     also = []
     if then and then.get("files") != now["files"]:
         also.append("배포 파일이 지난 배포 뒤로 바뀌었어요")

@@ -5,7 +5,7 @@ import base64
 import pytest
 import yaml
 
-from app.k8s import client, state
+from app.k8s import client, logs, state
 from app.k8s.client import ConfigError, read_config, selector_text
 from tests.kube_kit import BAD, pod
 
@@ -59,6 +59,15 @@ def test_what_a_pod_is_doing_in_plain_words(kw, code, says):
     assert (code in state.BROKEN) == (v["tone"] == "bad")
 
 
+@pytest.mark.parametrize("sure,kw", [
+    (True, BAD["bad"]), (True, BAD["crash"]), (False, {**BAD["crash"], "restarts": 2}), (False, BAD["big"]),
+    (False, dict(state={"waiting": {"reason": "ErrImagePull", "message": "dial tcp: i/o timeout"}})),
+    (False, dict(state={"waiting": {"reason": "ErrImagePull", "message": "pull access denied, repository does not exist or may require authorization"}})),
+])
+def test_only_failures_that_waiting_can_not_fix_are_sure(sure, kw):
+    assert state.pod_view(pod("p", "x:1", ready=False, **kw), "app")["sure"] is sure
+
+
 def dep(gen=2, seen=2, want=3, new=3, total=3, up=3, conds=()):
     return {"metadata": {"generation": gen}, "spec": {"replicas": want}, "status": {"observedGeneration": seen, "updatedReplicas": new, "replicas": total, "availableReplicas": up, "conditions": list(conds)}}
 
@@ -68,6 +77,24 @@ def test_a_rollout_is_over_only_when_every_new_pod_is_up_and_no_old_one_is_left(
     for x in (dep(seen=1), dep(new=2), dep(total=4), dep(up=2)):
         assert state.rolled_out(x, "Deployment") == (False, "")
     assert "progressDeadlineSeconds" in state.rolled_out(dep(new=1, conds=[{"type": "Progressing", "reason": "ProgressDeadlineExceeded"}]), "Deployment")[1]
+
+
+def test_a_log_hides_what_looks_like_a_secret():
+    text = """GET /health 200 in 3ms, retry: 5
+password=hunter2 user=bob
+{"db_password": "a b\\"c", "port": 5432, "apiKey":"k-1"}
+Authorization: Bearer abc.def.ghijkl
+connecting to redis://:s3cret@cache:6379 and https://u:pw@h/x
+token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln AKIAABCDEFGHIJKLMNOP
+-----BEGIN RSA PRIVATE KEY-----
+MIIabc
+-----END RSA PRIVATE KEY-----
+known-value here"""
+    out = logs.hide(text, ["known-value", "abc"[:2]])
+    for x in ("hunter2", 'b\\"c', "k-1", "abc.def", "s3cret", ":pw@", "eyJ", "AKIA", "MIIabc", "known-value"):
+        assert x not in out, x
+    for x in ("GET /health 200 in 3ms, retry: 5", "user=bob", '"port": 5432', "@cache:6379", "@h/x"):
+        assert x in out, x
 
 
 def test_selectors_with_expressions():
