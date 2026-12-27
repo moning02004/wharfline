@@ -4,6 +4,7 @@ import threading
 import time
 
 import pytest
+from sqlalchemy import select
 
 from tests.conftest import DEPLOYER, OWNER, VIEWER, builtin_job, wait_run
 from tests.ops_kit import add_run, change, member, rows, set_mode, tick, titles, wipe
@@ -211,6 +212,32 @@ def test_two_loops_at_once_open_and_tell_once(ops, servers, job):
     assert not errors
     assert sorted(e.kind for e in rows("OpsEvent")) == ["deploy.slow", "host.offline"]
     assert sorted(titles(ops)) == sorted(["🚨 ops-1 연결 끊김", f"⚠️ {job['name']} 배포가 오래 걸려요"])
+
+
+def test_the_first_look_may_happen_twice_at_once(ops):
+    from app import models as m
+    from app.db import SessionLocal
+    from app.ops import rules
+
+    def first(i: int, gate: threading.Barrier, out: list) -> None:
+        with SessionLocal() as db:
+            db.scalar(select(m.Setting.key).limit(1))  # connected before the start
+            gate.wait()
+            try:
+                out.append(rules.since(db, 1000.0 + i))
+                db.commit()
+            except Exception as e:  # noqa: BLE001
+                out.append(e)
+
+    for _ in range(10):
+        with SessionLocal() as db:
+            db.query(m.Setting).filter(m.Setting.key == "ops").delete()
+            db.commit()
+        gate, out = threading.Barrier(4), []
+        threads = [threading.Thread(target=first, args=(i, gate, out)) for i in range(4)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert len(out) == 4 and len(set(map(str, out))) == 1, out  # nobody failed, and all go by the same moment
 
 
 def test_only_one_instance_leads(ops):

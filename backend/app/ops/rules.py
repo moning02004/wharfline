@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from .. import models as m
@@ -128,9 +130,13 @@ def save(db: Session, key: str, mode: str, params: dict[str, int], by: str) -> S
 def since(db: Session, now: float | None = None) -> float:
     """When this Wharfline first looked for problems: older failures and images are left alone."""
     v = s.get_setting(db, SETTING).get("since")
-    if v is None:
-        v = time.time() if now is None else now
-        s.set_setting(db, SETTING, since=v)
+    if v is None:  # the very first look; another instance may be having it too, and then the first to write wins
+        db.execute(insert(m.Setting).values(key=SETTING, value={}).on_conflict_do_nothing())
+        db.scalar(select(m.Setting).where(m.Setting.key == SETTING).with_for_update().execution_options(populate_existing=True))
+        v = s.get_setting(db, SETTING).get("since")
+        if v is None:
+            v = time.time() if now is None else now
+            s.set_setting(db, SETTING, since=v)
     return float(v)
 
 
