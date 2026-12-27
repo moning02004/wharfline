@@ -199,6 +199,7 @@ function ConfirmRun({
   const [extraTags, setExtraTags] = useState<Record<string, string>>(() =>
     ({ ...Object.fromEntries(extras.filter((x) => x.var).map((x) => [x.var, x.tagNow && x.tagNow !== "-" ? x.tagNow : x.defaultTag])), ...opt.extraTags }),
   );
+  const [openedWith] = useState(extraTags);
   // Extra images whose tag is typed ("직접 입력…") instead of picked.
   const [customExtra, setCustomExtra] = useState<Record<string, boolean>>({});
   const extraOk = Object.values(extraTags).every((t) => t === "latest" || TAG_RE.test(t));
@@ -264,10 +265,12 @@ function ConfirmRun({
   const blocked = !!look.data?.blocked;
 
   const go = async (useTag = tag, useExtra = extraTags) => {
+    // Another version picked in the dialog is an ordinary deploy; without a main image (opt.tag) the other images tell.
+    const sameVersion = opt.tag !== undefined ? useTag === opt.tag : Object.entries(useExtra).every(([k, v]) => openedWith[k] === v);
     setBusy(true);
     try {
       const r = await api.post<{ no: number; status: string; after?: number }>(`/jobs/${job.id}/runs`, {
-        tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && useTag === opt.tag, repoDigest: repoCheck?.digest ?? "",
+        tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && sameVersion, repoDigest: repoCheck?.digest ?? "",
         ...(job.canDown ? { upMode, ...(upMode === "some" ? { downServices: picked } : {}) } : {}),
       });
       if (r.status === "approval") onRequested();
