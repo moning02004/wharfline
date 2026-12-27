@@ -34,6 +34,7 @@ class Tracker:
     changed: set[str] = field(default_factory=set)  # a deploy step started on it
     failed: set[str] = field(default_factory=set)  # a deploy step ended badly
     lost: set[str] = field(default_factory=set)  # contact lost, or stopped halfway, during a deploy step
+    unseen: set[str] = field(default_factory=set)  # deployed, but it can't tell whether the service is up (app/verify.py)
     config: bool = False  # the run itself can't work as it is set up
     broken: bool = False  # the runner failed: nothing is known
     step: str = ""  # the first step that went wrong
@@ -49,6 +50,8 @@ class Tracker:
             return out("unknown", self.lost)
         if self.failed:
             return out("change", self.failed)
+        if self.unseen:
+            return out("config", self.unseen)
         untouched = self.missing | self.before | self.refused
         if self.changed:
             return out("partial" if untouched else "unknown", untouched)

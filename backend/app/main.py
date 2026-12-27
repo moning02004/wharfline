@@ -15,7 +15,7 @@ from .db import SessionLocal, engine
 from .prestart import alembic_config
 from . import githooks, notify
 from .ops import loop as ops_loop
-from .routers import admin, agent, auth, deploy, envs, integrations, notifications, ops, resources
+from .routers import admin, agent, auth, deploy, easy, envs, integrations, notifications, ops, resources
 from .runner import mark_interrupted, resume_queued
 
 log = logging.getLogger("wharfline")
@@ -79,7 +79,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth, deploy, resources, envs, admin, integrations, notifications, ops, agent):
+for r in (auth, deploy, easy, resources, envs, admin, integrations, notifications, ops, agent):
     app.include_router(r.router)
 app.include_router(integrations.hooks)
 

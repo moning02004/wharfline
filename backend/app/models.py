@@ -365,6 +365,8 @@ class Job(Base):
     # 도메인: routed through each server's nginx proxy after a deploy (app/jobsites.py): [{domain, target}], and
     # {domain, gone: true} for ones taken off, which the next deploy removes.
     sites: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    # 배포 후 확인 (app/verify.py): {kind: http, url, status, timeout} or {kind: health, timeout}; None: off
+    verify: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     playbook_repo: Mapped[Repo | None] = relationship(primaryjoin="foreign(Job.repo) == Repo.name", viewonly=True)
 
     def to_dict(self) -> dict[str, Any]:
@@ -397,7 +399,7 @@ class Job(Base):
                 "sites": [{"domain": x["domain"], "target": x["target"]} for x in self.sites or [] if not x.get("gone")],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
                             "members": list((self.editors or {}).get("members", []))},
-                "createdBy": self.created_by, "hookHold": self.hook_hold}
+                "createdBy": self.created_by, "hookHold": self.hook_hold, "verify": self.verify}
 
 
 def _image_refs(extras: list[dict[str, str]] | None) -> list[str]:

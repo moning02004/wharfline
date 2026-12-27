@@ -91,8 +91,13 @@ def _token(params: dict[str, str], scope: str, user: str, password: str) -> str 
 
 def resolve(ref: str, tag: str, user: str = "", password: str = "") -> str | None:
     """sha256:… for ref:tag, or None when the registry doesn't have it (or can't be reached)."""
+    return look(ref, tag, user, password)[0]
+
+
+def look(ref: str, tag: str, user: str = "", password: str = "") -> tuple[str | None, str]:
+    """(digest, "") or (None, why): missing (the registry says it has no such tag), denied, or unreachable."""
     if simulated():
-        return "sha256:" + hashlib.sha256(f"{ref}:{tag}".encode()).hexdigest()
+        return "sha256:" + hashlib.sha256(f"{ref}:{tag}".encode()).hexdigest(), ""
     host, repo = split(ref)
     scheme = "http" if host.startswith(("localhost", "127.0.0.1")) else "https"
     url = f"{scheme}://{host}/v2/{repo}/manifests/{urllib.parse.quote(tag, safe='')}"
@@ -106,6 +111,8 @@ def resolve(ref: str, tag: str, user: str = "", password: str = "") -> str | Non
             elif kind == "basic" and user:
                 code, headers = _head(url, _basic(user, password))
     except (urllib.error.URLError, OSError, TimeoutError):
-        return None
+        return None, "unreachable"
     digest = headers.get("docker-content-digest", "") if code == 200 else ""
-    return digest if DIGEST_RE.match(digest) else None
+    if DIGEST_RE.match(digest):
+        return digest, ""
+    return None, "missing" if code == 404 else "denied" if code in (401, 403) else "unreachable"
