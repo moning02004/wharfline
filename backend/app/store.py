@@ -147,11 +147,15 @@ def sudo_active(db: Session) -> bool:
 
 def current_member(db: Session) -> m.Member | None:
     """The signed-in member, from this request's session cookie. None when signed out, mid-login, or removed."""
+    if email := authn.current().member_email:
+        return db.get(m.Member, email)
     row = current_session(db)
     return row.member if row and row.stage == "ok" else None
 
 
 def actor_name(db: Session) -> str:
+    if ai := authn.current().ai:
+        return ai
     me = current_member(db)
     return me.name if me else "시스템"
 
@@ -209,6 +213,8 @@ NO_PERM = "이 작업을 할 권한이 없어요."
 
 def can(member: m.Member | None, action: str) -> bool:
     """Whether `member` (always the signed-in member, never an X-View-As preview) may do `action`."""
+    if action in ("run_protected", "approve") and authn.current().ai:
+        return False  # an AI may ask, a person decides
     return member is not None and member.role in PERMS[action]
 
 

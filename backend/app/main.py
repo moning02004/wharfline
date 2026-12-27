@@ -14,8 +14,9 @@ from . import models as m
 from .db import SessionLocal, engine
 from .prestart import alembic_config
 from . import githooks, notify
+from .ai import provider as ai_provider
 from .ops import loop as ops_loop
-from .routers import admin, agent, auth, deploy, envs, integrations, notifications, ops, resources
+from .routers import admin, agent, ai, auth, deploy, envs, integrations, mcp, notifications, ops, resources
 from .runner import mark_interrupted, resume_queued
 
 log = logging.getLogger("wharfline")
@@ -41,6 +42,9 @@ def check_keys() -> None:
         notify_secret = notify.secret_envelope(db)
         if notify_secret:
             used.add(notify_secret.kek_id)
+        ai_secret = ai_provider.secret_envelope(db)
+        if ai_secret:
+            used.add(ai_secret.kek_id)
         signing = agentproto.envelope(db)
         if signing:
             used.add(signing.kek_id)
@@ -79,7 +83,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth, deploy, resources, envs, admin, integrations, notifications, ops, agent):
+for r in (auth, deploy, resources, envs, admin, integrations, notifications, ops, ai, mcp, agent):
     app.include_router(r.router)
 app.include_router(integrations.hooks)
 
