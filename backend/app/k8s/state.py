@@ -21,27 +21,31 @@ def _short(text: str, n: int = 220) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
-def _waiting(c: dict[str, Any]) -> tuple[str, str] | None:
-    """(code, words) of a container that can't start or keeps dying."""
+SURE_CRASHES = 3  # started again this often and still dying
+
+
+def _waiting(c: dict[str, Any]) -> tuple[str, str, bool] | None:
+    """(code, words, won't get better by waiting) of a container that can't start or keeps dying."""
     st = c.get("state") or {}
     wait, last = st.get("waiting") or {}, (c.get("lastState") or {}).get("terminated") or {}
     why, said = wait.get("reason") or "", wait.get("message") or ""
     if why in ("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull", "RegistryUnavailable"):
         if why == "InvalidImageName":
-            return "image", "이미지 이름이 잘못됐어요"
-        if re.search(r"not found|manifest unknown|does not exist", said, re.I):
-            return "image", "이미지를 받지 못했어요 · 레지스트리에 이 태그가 없어요"
+            return "image", "이미지 이름이 잘못됐어요", True
+        # first: "denied: … does not exist or may require login" doesn't say that the tag is missing
         if re.search(r"unauthorized|denied|forbidden|authentication", said, re.I):
-            return "image", "이미지를 받지 못했어요 · 레지스트리가 로그인을 요구해요 (imagePullSecrets를 확인해 주세요)"
-        return "image", "이미지를 받지 못했어요"
+            return "image", "이미지를 받지 못했어요 · 레지스트리가 로그인을 요구해요 (imagePullSecrets를 확인해 주세요)", False
+        if re.search(r"not found|manifest unknown|does not exist", said, re.I):
+            return "image", "이미지를 받지 못했어요 · 레지스트리에 이 태그가 없어요", True
+        return "image", "이미지를 받지 못했어요", False
     if why == "CrashLoopBackOff" or (last and not c.get("ready") and int(c.get("restartCount") or 0) >= 2):
         n, code = int(c.get("restartCount") or 0), last.get("exitCode")
         cause = "메모리를 너무 많이 써서 꺼졌어요" if last.get("reason") == "OOMKilled" else f"종료 코드 {code}" if code is not None else ""
-        return "crash", " · ".join(x for x in (f"계속 죽어요 ({n}번 다시 시작)", cause) if x)
+        return "crash", " · ".join(x for x in (f"계속 죽어요 ({n}번 다시 시작)", cause) if x), n >= SURE_CRASHES
     if why == "CreateContainerConfigError":
-        return "config", f"설정을 찾지 못해 시작하지 못했어요 (ConfigMap·Secret 확인) · {_short(said)}"
+        return "config", f"설정을 찾지 못해 시작하지 못했어요 (ConfigMap·Secret 확인) · {_short(said)}", False
     if why in ("CreateContainerError", "RunContainerError"):
-        return "start", f"컨테이너를 시작하지 못했어요 · {_short(said)}"
+        return "start", f"컨테이너를 시작하지 못했어요 · {_short(said)}", False
     return None
 
 
@@ -53,13 +57,13 @@ def _unplaced(said: str) -> tuple[str, str]:
 
 
 def pod_view(p: dict[str, Any], container: str = "") -> dict[str, Any]:
-    """{name, state, tone, text, ready, restarts, image, node, startedAt}. `state`: ready | starting | leaving | done | a code in BROKEN."""
+    """{name, state, tone, text, ready, restarts, image, node, startedAt, sure}. `sure`: broken for good. `state`: ready | starting | leaving | done | a code in BROKEN."""
     meta, spec, st = p.get("metadata") or {}, p.get("spec") or {}, p.get("status") or {}
     conds = {c.get("type"): c for c in st.get("conditions") or []}
     boxes = [*(st.get("initContainerStatuses") or []), *(st.get("containerStatuses") or [])]
     out = {"name": meta.get("name", ""), "ready": (conds.get("Ready") or {}).get("status") == "True", "restarts": sum(int(c.get("restartCount") or 0) for c in boxes),
            "image": next((c.get("image", "") for c in spec.get("containers") or [] if c.get("name") == container), ""), "node": spec.get("nodeName") or "",
-           "startedAt": st.get("startTime") or meta.get("creationTimestamp"), "revision": (meta.get("labels") or {}).get("controller-revision-hash", "")}
+           "startedAt": st.get("startTime") or meta.get("creationTimestamp"), "revision": (meta.get("labels") or {}).get("controller-revision-hash", ""), "sure": False}
 
     def say(state: str, tone: str, text: str) -> dict[str, Any]:
         return {**out, "state": state, "tone": tone, "text": text}
@@ -74,7 +78,7 @@ def pod_view(p: dict[str, Any], container: str = "") -> dict[str, Any]:
         return say(code, "bad", text)
     for c in boxes:
         if bad := _waiting(c):
-            return say(bad[0], "bad", bad[1])
+            return {**say(bad[0], "bad", bad[1]), "sure": bad[2]}
     if st.get("phase") == "Failed":
         return say("crash", "bad", "꺼졌어요" + (f" · {_short(st.get('message') or st.get('reason') or '')}" if st.get("message") or st.get("reason") else ""))
     if st.get("phase") == "Succeeded":

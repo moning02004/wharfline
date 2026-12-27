@@ -22,6 +22,7 @@ def quick(monkeypatch):
 
     monkeypatch.setattr(rollout, "TICK", 0.02)
     monkeypatch.setattr(rollout, "LOST_AFTER", 0.3)
+    monkeypatch.setattr(rollout, "GONE_FOR", 0.2)
     monkeypatch.setattr("app.routers.kubernetes.MIN_TIMEOUT", 1)
 
 
@@ -149,7 +150,8 @@ def test_deploy_fail_and_go_back(client, kube, cluster):
     for tag, says in (("bad1", "레지스트리에 이 태그가 없어요"), ("crash1", "계속 죽어요"), ("big1", "자원이 부족해서")):
         run = deploy(client, job, tag)
         assert run["status"] == "bad" and run["failure"]["kind"] == "change", run["failure"]
-        assert says in log_text(run) and "안에 새 파드가 모두 준비되지 않았어요" in log_text(run)
+        assert says in log_text(run)
+        assert ("안에 새 파드가 모두 준비되지 않았어요" if tag == "big1" else "제한 시간 전에 끝냈어요") in log_text(run)  # room may still turn up
     now = client.get(f"/api/jobs/{job['id']}/pods").json()
     assert now["ok"] and now["tag"] == "big1" and now["pods"][0]["state"] == "resources"  # what is wrong comes first
     j = next(x for x in client.get("/api/jobs").json() if x["id"] == job["id"])

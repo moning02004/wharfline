@@ -59,6 +59,15 @@ def test_what_a_pod_is_doing_in_plain_words(kw, code, says):
     assert (code in state.BROKEN) == (v["tone"] == "bad")
 
 
+@pytest.mark.parametrize("sure,kw", [
+    (True, BAD["bad"]), (True, BAD["crash"]), (False, {**BAD["crash"], "restarts": 2}), (False, BAD["big"]),
+    (False, dict(state={"waiting": {"reason": "ErrImagePull", "message": "dial tcp: i/o timeout"}})),
+    (False, dict(state={"waiting": {"reason": "ErrImagePull", "message": "pull access denied, repository does not exist or may require authorization"}})),
+])
+def test_only_failures_that_waiting_can_not_fix_are_sure(sure, kw):
+    assert state.pod_view(pod("p", "x:1", ready=False, **kw), "app")["sure"] is sure
+
+
 def dep(gen=2, seen=2, want=3, new=3, total=3, up=3, conds=()):
     return {"metadata": {"generation": gen}, "spec": {"replicas": want}, "status": {"observedGeneration": seen, "updatedReplicas": new, "replicas": total, "availableReplicas": up, "conditions": list(conds)}}
 

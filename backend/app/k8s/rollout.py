@@ -17,6 +17,7 @@ from .client import Kube, KubeError
 
 STEPS = ["준비", "클러스터 연결", "이미지 바꾸기", "롤아웃 지켜보기", "마무리"]
 TICK = 2.0  # seconds between looks at a rollout
+GONE_FOR = 40.0  # a tag the registry doesn't have, for this long: about three tries of the cluster to pull it
 LOST_AFTER = 60.0  # no answer from the cluster for this long: how it ended isn't known
 
 
@@ -108,6 +109,7 @@ async def watch(plan: KubePlan, out: Out, k: Kube, image: str) -> bool:
     end, heard, shown = time.monotonic() + plan.timeout, time.monotonic(), ""
     told: set[tuple[str, str]] = set()
     swept: set[str] = set()
+    gone: dict[str, float] = {}  # pod: since when the registry says it has no such tag
     full_text: dict[tuple[str, str], str] = {}  # the reason in detail: the cluster gives it only every other time
     while True:
         try:
@@ -156,8 +158,16 @@ async def watch(plan: KubePlan, out: Out, k: Kube, image: str) -> bool:
             return False
         if t["kind"] == "StatefulSet" and seen:
             await sweep(k, t, old, swept, out)
-        if stuck or time.monotonic() > end:
-            out.line("r", f"✘ {stuck or f'{minutes(plan.timeout)} 안에 새 파드가 모두 준비되지 않았어요'}")
+        for p in new:
+            if p["state"] == "image" and p["sure"]:
+                gone.setdefault(p["name"], heard)
+            elif p["state"] != "image":
+                gone.pop(p["name"], None)
+        # Waiting on won't help: a tag that stays missing, or an app that died again and again
+        sure = any(p["state"] == "crash" and p["sure"] or p["name"] in gone and heard - gone[p["name"]] >= GONE_FOR for p in new)
+        if sure or stuck or time.monotonic() > end:
+            why = "기다려도 나아지지 않을 실패라서 제한 시간 전에 끝냈어요" if sure else stuck or f"{minutes(plan.timeout)} 안에 새 파드가 모두 준비되지 않았어요"
+            out.line("r", f"✘ {why}")
             for _, x in found:
                 out.line("r", f"  {x}")
             if up := sum(p["ready"] for p in old):
