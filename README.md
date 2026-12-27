@@ -15,6 +15,8 @@ backend/
     agenthub.py       서버마다의 작업 큐 (에이전트가 long-poll로 가져가요)
     agentinstall.py   서버에 에이전트를 띄우는 명령 (서버 초기화, install.sh)
     registryclient.py 레지스트리에 태그의 다이제스트를 물어봐요
+    deployers.py      배포 방식(서버 | 쿠버네티스)마다 다른 것: 대상과 상태, 배포, 되돌릴 수 있는지
+    k8s/              쿠버네티스: API 클라이언트, 롤아웃 지켜보기, 연결 확인
   migrations/         Alembic 마이그레이션
   tests/              pytest (암호화, SSH 키, TOTP, 로그인·권한·배포·웹훅 흐름)
   alembic.ini
@@ -205,6 +207,91 @@ Authorization: Basic <git에 저장된 로그인>
 - **배포 후 확인**(처음에는 꺼짐): 작업 편집 → 설정 → 안전장치에서 켜요. 새 버전을 올린 뒤 서버마다 주소가 기대한 코드로 응답하는지, 또는 컨테이너가 모두 정상인지 봐요. 주소는 **배포한 서버 안에서** 열어요(`curl`이나 `wget`이 있어야 해요). 정상이 되지 않으면 배포는 실패로 끝나고 자동 대응의 되돌리기가 이어받을 수 있어요. 확인할 수 없었던 경우에는 되돌리지 않아요.
 - **서비스**: 같은 이미지를 쓰는 작업을 이름에 든 환경(`dev`, `test`, `staging`, `production`)대로 나란히 보여 주고, 앞 환경에서 배포에 성공한 버전을 다음 환경으로 올려요. 배포하기와 같은 창과 승인을 거쳐요.
 
+## 쿠버네티스
+
+배포 작업은 두 가지예요. **서버(compose·스크립트·플레이북)** 는 에이전트로, **쿠버네티스**는 클러스터의 API로 배포해요. 승인, 자동 배포, 실행 기록, 이전 배포, 자동 대응은 둘 다 똑같이 써요. 클러스터를 등록하지 않으면 달라지는 것은 없어요.
+
+1. **리소스 → 클러스터 → 클러스터 추가**(Owner/Admin): 이름, 환경, kubeconfig를 넣어요. '연결 테스트'가 버전, 노드 수, 배포할 수 있는 네임스페이스를 보여 줘요. 연결이 안 되는 kubeconfig는 저장하지 않아요.
+2. **배포 작업 → 작업 추가 → 쿠버네티스 배포 추가**: 클러스터, 네임스페이스, 워크로드(Deployment·StatefulSet), 컨테이너를 골라요. 이미지는 지금 떠 있는 워크로드에서 읽어 와요. 워크로드는 미리 클러스터에 있어야 해요.
+
+- **배포하면**: 컨테이너의 이미지만 새 버전으로 바꾸고(다이제스트로 고정), 새 파드가 모두 준비될 때까지 지켜봐요. 이미지를 못 받거나, 계속 죽거나, 자원이 부족하면 로그에 파드마다 이유를 적어요. 제한 시간(기본 5분)을 넘기면 실패예요. 실패해도 저절로 되돌리지는 않아요. '이전 배포'를 누르거나 자동 대응의 되돌리기 규칙을 켜 두면 마지막으로 성공한 이미지를 다시 넣어요.
+- **StatefulSet을 되돌릴 때** 고장 난 파드가 남아 롤아웃을 막으면 그 파드를 지워요(쿠버네티스의 알려진 제약이에요). 준비된 파드는 지우지 않아요.
+- **kubeconfig**: 지금 컨텍스트의 주소, CA, 토큰(또는 인증서)만 뽑아 암호화해 저장하고 다시 보여 주지 않아요. 다른 프로그램을 실행하는 것(`exec`: EKS, GKE의 기본 kubeconfig), 파일을 가리키는 것, 서버 인증서를 확인하지 않는 것은 받지 않아요. 그런 클러스터는 아래처럼 토큰을 만들어 쓰세요.
+- **주소**: kubeconfig의 `server`는 Wharfline backend 컨테이너에서 닿는 주소여야 해요(`127.0.0.1`이면 닿지 않아요).
+- **연결 확인**: 1분마다 확인해요. 끊기면 대시보드와 자동 대응에 보이고, 다시 연결될 때까지 그 클러스터에는 배포하지 않아요.
+- **아직 안 되는 것**: 매니페스트(레포의 yaml, kustomize, helm) 적용, 한 작업에서 컨테이너 여러 개 바꾸기, DaemonSet·CronJob, 파드 로그 보기. ArgoCD나 Flux가 관리하는 워크로드는 그 도구가 이미지를 되돌려 놓으니 이 방식으로 배포하지 마세요.
+
+### 최소 권한
+
+Wharfline에는 관리자 kubeconfig 대신 전용 계정을 주세요. 같은 내용을 화면의 '최소 권한 만들기'에서도 복사할 수 있어요.
+
+```yaml
+# Wharfline에 줄 최소 권한. "shop"을 배포할 네임스페이스 이름으로 바꿔 쓰세요.
+# 네임스페이스가 여러 개면 Role과 RoleBinding을 네임스페이스마다 하나씩 더 만드세요.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: wharfline, namespace: shop }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: wharfline-deploy, namespace: shop }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets]
+    verbs: [get, list, patch]        # 워크로드를 보고 이미지를 바꿔요
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, delete]            # 파드 상태를 봐요. delete는 StatefulSet을 되돌릴 때 고장 난 파드를 치우는 데만 써요
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: wharfline-deploy, namespace: shop }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: wharfline-deploy }
+subjects: [{ kind: ServiceAccount, name: wharfline, namespace: shop }]
+---
+# 선택: 네임스페이스 목록과 노드 수를 화면에 보여 줘요. 없어도 배포는 돼요.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: wharfline-view }
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, nodes]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: wharfline-view }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wharfline-view }
+subjects: [{ kind: ServiceAccount, name: wharfline, namespace: shop }]
+---
+# 만료되지 않는 토큰. 이 Secret을 지우면 Wharfline의 접속이 바로 끊겨요.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wharfline-token
+  namespace: shop
+  annotations: { kubernetes.io/service-account.name: wharfline }
+type: kubernetes.io/service-account-token
+```
+
+```bash
+# 위 내용을 wharfline-rbac.yaml로 저장한 뒤, 클러스터 관리자 권한이 있는 컴퓨터에서 실행하세요.
+NS=shop
+kubectl apply -f wharfline-rbac.yaml
+SERVER=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.server}')
+CA=$(kubectl -n $NS get secret wharfline-token -o jsonpath='{.data.ca\.crt}')
+TOKEN=$(kubectl -n $NS get secret wharfline-token -o jsonpath='{.data.token}' | base64 -d)
+cat > wharfline-kubeconfig.yaml <<EOF
+apiVersion: v1
+kind: Config
+current-context: wharfline
+clusters: [{ name: c, cluster: { server: "$SERVER", certificate-authority-data: "$CA" } }]
+users: [{ name: wharfline, user: { token: "$TOKEN" } }]
+contexts: [{ name: wharfline, context: { cluster: c, user: wharfline, namespace: $NS } }]
+EOF
+# wharfline-kubeconfig.yaml 내용을 Wharfline에 붙여 넣고, 파일은 지우세요.
+```
+
 ## 자동 대응
 
 Wharfline이 15초마다 문제를 찾아 알리고, 켜 둔 규칙이 있으면 대신 처리해요. **관리 → 자동 대응**에서 규칙과 한 일을 봐요. Admin은 보고 **모두 멈추기**까지, 규칙을 바꾸고 다시 켜는 것은 Owner만 할 수 있어요.
@@ -281,6 +368,7 @@ cd frontend && npm install && npm run dev     # http://localhost:5173 (/api는 :
 | `repos` | 플레이북 레포 |
 | `registries`, `images`, `image_tags` | 레지스트리와 이미지 태그 |
 | `env_sets`, `env_versions` | 환경 변수와 버전 기록. 값은 `ciphertext`(암호문), `wrapped_dek`, `nonce`, `kek_id`로 저장 |
+| `clusters` | 쿠버네티스 클러스터 (접속 정보는 암호문으로, 마지막으로 본 상태) |
 | `jobs`, `runs` | 배포 작업, 실행 기록 (끝난 실행의 로그 포함). 실행 번호는 `run_no_seq` 시퀀스 |
 | `ops_events`, `ops_actions`, `ops_rules` | 자동 대응: 찾은 문제, 규칙이 한 일, 바꾼 규칙 |
 | `builds` | Gitea Actions 빌드 기록 (레포, 실행 번호, 상태, 현재 단계, 푸시한 태그) |

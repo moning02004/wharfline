@@ -13,6 +13,7 @@ import { FileHistoryModal } from "../modals/FileHistoryModal";
 import { api, errMsg } from "../lib/api";
 import { since, stamp } from "../lib/time";
 import { ConfirmDelete } from "./Resources";
+import { PodCard } from "./KubeJob";
 import { copyText } from "../modals/ResourceModals";
 import { claudeSetupPrompt } from "../lib/claudeSetup";
 import { HostTable, TargetCell, countDeployable } from "../components/Targets";
@@ -287,6 +288,13 @@ export function AddJobModal({ onClose }: { onClose: () => void }) {
       title: "배포 추가",
       desc: "이미지나 docker-compose 파일로 앱을 서버에 띄워요.",
       eg: "예: API 서버, 웹 프런트, docker-compose.yml",
+    },
+    {
+      to: "/jobs/new-kubernetes",
+      icon: "cluster",
+      title: "쿠버네티스 배포 추가",
+      desc: "클러스터에 떠 있는 앱의 이미지 버전을 바꿔요.",
+      eg: "예: Deployment, StatefulSet",
     },
     {
       to: "/jobs/new-playbook",
@@ -647,21 +655,23 @@ export function JobDetail() {
             <KV
               labelWidth={96}
               items={[
-                [<Term k="playbook">방법</Term>, <PlaybookLine job={j} />],
+                [<Term k="playbook">방법</Term>, j.kube ? "쿠버네티스 · 이미지 버전 바꾸기" : <PlaybookLine job={j} />],
                 [<Term k="image" />, <ImageCell job={j} />],
                 [
                   <Term k="inventory">대상</Term>,
                   <>
                     {j.inventory} <span className="text-faint mx-1">·</span>
                     <Chip mono>{j.targetLabel}</Chip>
-                    {j.targetHosts.length > 0 && (
+                    {!j.kube && j.targetHosts.length > 0 && (
                       <span className="ml-2 text-[12px] text-muted" title="배포 가능한 서버 / 대상 서버">
                         배포 가능 {countDeployable(j.targetHosts).ok}/{j.targetHosts.length}대
                       </span>
                     )}
                   </>,
                 ],
-                [<Term k="agent">서버</Term>, <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
+                j.kube
+                  ? ["워크로드", <span>{j.kube.kind} {j.kube.name} <span className="text-faint">· 컨테이너 {j.kube.container} · 제한 시간 {Math.round(j.kube.timeout / 6) / 10}분</span></span>, "!whitespace-normal"]
+                  : [<Term k="agent">서버</Term>, <HostTable hosts={j.targetHosts} />, "!whitespace-normal"],
                 ...(j.servicePath ? ([["배포 폴더", <span className="font-mono text-[12.5px]">{j.servicePath}</span>]] as [string, React.ReactNode][]) : []),
                 ...(j.filesVer
                   ? ([
@@ -677,7 +687,7 @@ export function JobDetail() {
                       ],
                     ] as [string, React.ReactNode][])
                   : []),
-                [<Term k="env" />, j.env ? <EnvLink name={j.env} /> : <span className="text-faint">없음</span>],
+                ...(j.kube ? [] : ([[<Term k="env" />, j.env ? <EnvLink name={j.env} /> : <span className="text-faint">없음</span>]] as [React.ReactNode, React.ReactNode][])),
               ]}
             />
           </div>
@@ -739,6 +749,7 @@ export function JobDetail() {
         </Card>
       </div>
 
+      {j.kube && <PodCard job={j} />}
       <ImageBuilds job={j} />
       {(j.buildRepos?.length ?? 0) > 0 && <ClaudeSetupCard />}
 

@@ -24,6 +24,7 @@ export const ROUTES = [
   { id: "repos", path: "/repos", label: "플레이북 레포", icon: "git", grp: "리소스" },
   { id: "webhooks", path: "/webhooks", label: "웹훅", icon: "bell", grp: "리소스" },
   { id: "inventory", path: "/inventory", label: "인벤토리", icon: "server", grp: "리소스" },
+  { id: "clusters", path: "/clusters", label: "클러스터", icon: "cluster", grp: "리소스" },
   { id: "keys", path: "/keys", label: "키 저장소", icon: "key", grp: "리소스" },
   { id: "envs", path: "/envs", label: "환경 변수", icon: "file", grp: "리소스" },
   { id: "activity", path: "/activity", label: "활동 기록", icon: "list", grp: "관리" },
@@ -277,12 +278,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const role: Role = viewAs?.role ?? access.role ?? session?.me?.role ?? "Viewer";
-  // 웹훅 came out of the registry page: whoever sees registries sees it. 서비스 is the jobs, side by side.
+  // 웹훅 came out of the registry page: whoever sees registries sees it. 서비스 is the jobs, side by side. Clusters go with the servers.
   const canSee = useCallback(
     (id: string) =>
       id === "ops" // by role, not by group: it is about the whole of Wharfline
         ? roleCan(role, "ops")
-        : id === "dashboard" || access.menus === null || access.menus.includes(id === "webhooks" ? "registries" : id === "services" ? "jobs" : id),
+        : id === "dashboard" || access.menus === null || access.menus.includes(({ webhooks: "registries", services: "jobs", clusters: "inventory" } as Record<string, string>)[id] ?? id),
     [access, role],
   );
   const can = useCallback((action: Action) => roleCan(role, action), [role]);

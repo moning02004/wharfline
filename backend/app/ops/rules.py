@@ -53,7 +53,7 @@ class Rule:
 RULES: dict[str, Rule] = {r.key: r for r in (
     Rule("notify_host_offline", "notify", "서버가 끊기면 알리기", "에이전트 연결이 끊긴 채 시간이 지나면 알려요. 다시 연결되면 한 번 더 알려요.", "on",
          "{minutes}분 넘게 연결이 없을 때",
-         {"minutes": Param("이만큼 연결이 없으면", 3, 2, 60, "분")}, ("host.offline", "system.network")),
+         {"minutes": Param("이만큼 연결이 없으면", 3, 2, 60, "분")}, ("host.offline", "system.network", "cluster.offline")),
     Rule("notify_deploy_stuck", "notify", "배포가 멈춘 듯하면 알리기", "평소보다 오래 걸리거나, 중간에 끊기거나, 기다리기만 하거나, 새 이미지가 배포되지 않으면 알려요.", "on",
          "평소보다 {factor}배 넘게 걸리거나, 끊기거나, 시작되지 않을 때",
          {"factor": Param("평소보다 이만큼 오래 걸리면", 3, 2, 10, "배"), "queueMinutes": Param("순서를 이만큼 기다리면", 30, 5, 240, "분"),

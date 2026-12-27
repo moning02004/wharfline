@@ -29,6 +29,12 @@ const P = {
       <path d="M7 7.5h.01M7 16.5h.01" />
     </>
   ),
+  cluster: (
+    <>
+      <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
+      <circle cx="12" cy="12" r="2.5" />
+    </>
+  ),
   key: (
     <>
       <circle cx="8" cy="15" r="4" />

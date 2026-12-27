@@ -27,7 +27,7 @@ def visible(db: Session, who: m.Member | None, e: m.OpsEvent) -> bool:
     if e.job_id:
         ids = s.visible_job_ids(db, who)
         return (menus is None or "jobs" in menus or "runs" in menus) and (ids is None or e.job_id in ids)
-    if e.host_id or e.kind == "system.network":
+    if e.host_id or e.kind in ("system.network", "cluster.offline"):
         return menus is None or "inventory" in menus
     return s.can(who, "ops")
 

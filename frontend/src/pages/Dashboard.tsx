@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useApi, useApp } from "../lib/app";
-import type { Dashboard as D, DashboardAlert, Host, Inventory, Job } from "../lib/types";
+import type { Cluster, Dashboard as D, DashboardAlert, Host, Inventory, Job } from "../lib/types";
 import { TargetCell, countDeployable, hostState, type HostTone } from "../components/Targets";
 import { Icon, type IconName } from "../components/Icon";
 import { since, stamp } from "../lib/time";
@@ -19,7 +19,7 @@ const ALERT_ICON: Record<string, IconName> = {
 };
 /** Problems the loop found (app/ops), by what they are about. */
 const alertIcon = (kind: string): IconName =>
-  ALERT_ICON[kind] ?? ({ host: "server", system: "server", container: "box", deploy: "rocket", image: "box", notify: "bell", cert: "shield" } as Record<string, IconName>)[kind.split(".")[0]] ?? "alert";
+  ALERT_ICON[kind] ?? ({ host: "server", system: "server", container: "box", deploy: "rocket", image: "box", notify: "bell", cert: "shield", cluster: "cluster" } as Record<string, IconName>)[kind.split(".")[0]] ?? "alert";
 
 /** The same three colors as everywhere: red needs fixing, amber needs a look, gray is a suggestion. */
 const ALERT_TONE: Record<DashboardAlert["tone"], string> = {
@@ -41,6 +41,7 @@ export default function Dashboard() {
   const { can, canSee, openModal } = useApp();
   // Every server, to count the ones a deploy reaches (only when this member may see the inventory).
   const { data: inventories } = useApi<Inventory[]>(canSee("inventory") ? "/inventory" : null);
+  const { data: allClusters } = useApi<Cluster[]>(canSee("clusters") ? "/clusters" : null);
   const { openLog } = useRun();
   const nav = useNavigate();
   if (!data) return <Loading />;
@@ -51,8 +52,12 @@ export default function Dashboard() {
   // visible, else the servers this member's jobs deploy to.
   const servers: (Host & { inv: string })[] = inventories
     ? inventories.flatMap((i) => i.hosts.map((h) => ({ ...h, inv: i.name })))
-    : [...new Map(data.jobs.flatMap((j) => j.targetHosts.map((h) => [`${j.inventory}/${h.name}`, { ...h, inv: j.inventory }] as const))).values()];
-  const deployable = countDeployable(servers);
+    : [...new Map(data.jobs.filter((j) => !j.kube).flatMap((j) => j.targetHosts.map((h) => [`${j.inventory}/${h.name}`, { ...h, inv: j.inventory }] as const))).values()];
+  // Clusters count next to the servers: one that can be reached is one place to deploy to.
+  const clusters: { name: string; ok: boolean; error: string }[] =
+    allClusters ?? [...new Map(data.jobs.filter((j) => j.kube).map((j) => [j.inventory, { name: j.inventory, ok: j.targetHosts.every((h) => hostState(h).ok), error: j.targetHosts[0]?.skip ?? "" }])).values()];
+  const reached = countDeployable(servers);
+  const deployable = { ok: reached.ok + clusters.filter((c) => c.ok).length, total: reached.total + clusters.length };
   // Server alerts from the same rule, one per reason, so they add up to the servers the count leaves out.
   // They replace the API's host-key and 응답 없음 lines, which judge without the agent.
   const byReason = new Map<string, { tone: HostTone; detail: string; hosts: (Host & { inv: string })[] }>();
@@ -77,6 +82,10 @@ export default function Dashboard() {
         : `${g.hosts.slice(0, 4).map((h) => h.name).join(", ")}${g.hosts.length > 4 ? ` 외 ${g.hosts.length - 4}대` : ""}`) + ` · ${g.detail}${told(g.hosts)}`,
     to: "/inventory",
   }));
+  // A cluster out of reach shows at once; the loop's own line replaces it once it is sure and told people.
+  const clustersTold = data.alerts.filter((a) => a.kind === "cluster.offline").map((a) => a.title);
+  for (const c of clusters)
+    if (!c.ok && !clustersTold.some((t) => t.startsWith(`${c.name} 클러스터`))) serverAlerts.push({ kind: "cluster.offline", tone: "bad", title: `${c.name} 클러스터에 연결할 수 없어요`, sub: c.error, to: canSee("clusters") ? "/clusters" : "/jobs" });
   const apiAlerts = data.alerts.filter((a) => !(a.kind === "hostKey" || a.kind === "offline" || (a.kind === "host.offline" && a.hostId && listed.has(a.hostId))));
   // A job whose last deploy failed is a problem even when the server's alert list left it out (it only looks back a few days).
   const failedAlerts = new Set(apiAlerts.filter((a) => a.kind === "failed").map((a) => a.title));
@@ -145,8 +154,8 @@ export default function Dashboard() {
           <Stat label="진행·승인 대기" value={jobsMoving} tone={jobsMoving ? "accent" : "neutral"} onClick={() => nav("/runs")} />
           <Stat label="정상 작업" value={`${jobsOk}/${jobs.length}`} tone="ok" onClick={() => nav("/jobs")} />
           <Stat
-            label="배포 가능한 서버"
-            hint="에이전트가 연결돼 있고, 호스트 키가 맞고, 응답하는 서버예요. 이 셋 중 하나라도 아니면 배포에서 빠져요."
+            label={clusters.length ? "배포 가능한 대상" : "배포 가능한 서버"}
+            hint={`에이전트가 연결돼 있고, 호스트 키가 맞고, 응답하는 서버예요. 이 셋 중 하나라도 아니면 배포에서 빠져요.${clusters.length ? ` 쿠버네티스 클러스터(${clusters.length}개)는 연결돼 있으면 세요.` : ""}`}
             value={`${deployable.ok}/${deployable.total}`}
             tone={deployable.ok === deployable.total ? "ok" : deployable.ok === 0 ? "bad" : "warn"}
             onClick={() => nav(canSee("inventory") ? "/inventory" : "/jobs")}

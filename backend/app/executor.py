@@ -29,6 +29,7 @@ import shutil
 import signal
 import tempfile
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -129,6 +130,7 @@ class Plan:
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
     pins: list[dict[str, Any]] = field(default_factory=list)
+    deploy: Callable[[Plan, Out], Awaitable[bool]] | None = None  # not to servers (app/deployers.py): what does it instead
     track: Tracker = field(default_factory=Tracker)  # what happened to each server, to tell the kinds of failure apart
 
 
@@ -887,7 +889,7 @@ async def execute(plan: Plan) -> None:
             out.end("준비", False)
         else:
             out.end("준비")
-            ok = await (_run_playbook(plan, out, tmp) if plan.kind == "playbook" else _run_script(plan, out))
+            ok = await (plan.deploy(plan, out) if plan.deploy else _run_playbook(plan, out, tmp) if plan.kind == "playbook" else _run_script(plan, out))
             if ok and plan.verify:
                 ok = await verifier.run(plan, out)
             status = "ok" if ok else "bad"

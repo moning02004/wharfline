@@ -686,7 +686,7 @@ export function PlaybookEditor({ mode, job, onClose }: { mode: Mode; job?: Job; 
   );
 }
 
-function BackLink({ onClick }: { onClick: () => void }) {
+export function BackLink({ onClick }: { onClick: () => void }) {
   const loc = useLocation();
   return loc.key !== "default" ? (
     <button type="button" onClick={onClick} className="inline-flex items-center gap-1 text-[13px] text-muted hover:text-fg w-fit -mb-3">
@@ -701,7 +701,7 @@ function BackLink({ onClick }: { onClick: () => void }) {
   );
 }
 
-function Section({ no, title, sub, children }: { no: number; title: string; sub?: string; children: ReactNode }) {
+export function Section({ no, title, sub, children }: { no: number; title: string; sub?: string; children: ReactNode }) {
   return (
     <Card>
       <CardHeader
