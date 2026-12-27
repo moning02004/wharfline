@@ -198,6 +198,8 @@ def view(b: dict[str, Any], now: float, since: float | None, want: list[str]) ->
     state, words = judge(b, now, since, want)
     out = {"id": b["id"][:12], "name": b["name"], "service": b["service"], "state": state, "text": words, "image": b["image"], "code": b["code"],
            "restarts": b["restarts"], "health": b["health"], "oom": bool(b["oom"]), "error": hide(b["error"] or "", [])[:1000]}
+    if state == OLD and (not want or b["service"] in want):
+        out["off"] = True  # it should be up, and wasn't before the deploy either
     if b["started"]:  # by Wharfline's clock
         out["startedAt"] = time.time() - max(0.0, now - b["started"])
     if since is not None:
@@ -408,6 +410,8 @@ def summary(report: dict[str, Any] | None) -> str:
         out.append(f"{_names(new)} 정상")
     if kept := [x["service"] for x in fine if x["service"] not in new]:
         out.append(f"{_names(kept)} 정상 (배포 전 그대로)")
+    if off := [x["service"] for x in all_ if x.get("off")]:
+        out.append(f"{_names(off)} 배포 전부터 꺼져 있음")
     return " · ".join(out) or next((srv["note"] for srv in (report or {}).get("servers") or [] if srv["note"]), "이 작업의 컨테이너가 없어요")
 
 
@@ -420,9 +424,10 @@ def standing(report: dict[str, Any] | None) -> str:
     bad = [x for x in all_ if x["state"] in (BAD, WAIT)]
     fine = [x for x in all_ if x["state"] in (UP, DONE) and x["service"] not in {y["service"] for y in bad}]
     new, kept = [x["service"] for x in fine if x.get("fresh")], [x["service"] for x in fine if not x.get("fresh")]
-    if not all_:
+    off = [x["service"] for x in all_ if x.get("off")]
+    if not bad and not fine and not off:
         return "지금 서버에는 이 작업의 서비스가 하나도 떠 있지 않아요."
-    if not bad and not missing and not new:
+    if not bad and not missing and not new and not off:
         return "서비스는 배포 전 그대로 떠 있어요."
     out = []
     if bad:
@@ -433,6 +438,8 @@ def standing(report: dict[str, Any] | None) -> str:
         out.append(f"{_names(new)}: 이번에 새로 떠서 정상이에요")
     if kept:
         out.append(f"{_names(kept)}: 배포 전 그대로 떠 있어요")
+    if off:
+        out.append(f"{_names(off)}: 배포 전부터 꺼져 있었어요")
     return "지금 서버에서 " + ". ".join(out) + "."
 
 

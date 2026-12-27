@@ -59,6 +59,12 @@ def test_what_is_read_from_a_server():
     assert [b["service"] for b in got["boxes"]] == ["be", "db"] and got["boxes"][0]["image"] == "reg/shop/be:v2" and got["boxes"][0]["name"] == "shop-be-1"
 
 
+def test_what_was_already_off_is_not_called_up():
+    b = cs.parse(_snap(_box("be", "exited", code=1, finished=_iso(5000))))["boxes"][0]
+    now = time.time()
+    assert cs.view(b, now, now - 60, ["be"])["off"] and "off" not in cs.view(b, now, now - 60, ["fe"])
+
+
 def test_a_container_made_in_the_deploys_first_second_is_new():
     b = cs.parse(_snap(_box("be")))["boxes"][0]
     assert cs.view({**b, "created": 100.0}, 160.0, 100.7, ["be"])["fresh"] is True
@@ -229,6 +235,9 @@ def test_how_a_failed_deploy_left_the_servers():
     assert cs.standing(_report(_row("be"), _row("fe", "ok", fresh=True), _row("db", "ok", fresh=False))) == \
         "지금 서버에서 be만 정상이 아니에요. fe: 이번에 새로 떠서 정상이에요. db: 배포 전 그대로 떠 있어요."
     assert cs.standing(_report(_row("be", "ok", fresh=False))) == "서비스는 배포 전 그대로 떠 있어요."
+    off = _report(_row("be", "old", off=True), _row("fe", "ok", fresh=False))
+    assert cs.standing(off) == "지금 서버에서 fe: 배포 전 그대로 떠 있어요. be: 배포 전부터 꺼져 있었어요."
+    assert cs.summary(off) == "fe 정상 (배포 전 그대로) · be 배포 전부터 꺼져 있음"
     assert "하나도" in cs.standing(_report(missing=["be"])) and cs.standing(None) == ""
 
 
