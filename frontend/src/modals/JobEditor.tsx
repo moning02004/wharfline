@@ -258,7 +258,7 @@ const SCRIPT_GUIDES: Record<GuideId, ScriptGuide> = {
       "판단을 바꾸려면 서비스에 labels: { wharfline.rollout: \"true\" } 또는 \"false\"를 붙여요. 어떤 서비스가 무중단으로 바뀌는지는 파일 아래 '컨테이너 보기'에서 볼 수 있어요.",
       "healthcheck를 넣어 두세요. 그래야 새 컨테이너가 준비됐는지 보고 옛 것을 내려요.",
       "앞단 프록시(nginx 등)가 같은 네트워크에서 서비스 이름으로 찾아가게 해 주세요.",
-      "처음 배포할 때는 '처음이면 띄우기'가 서비스를 띄우고, 그다음부터는 rollout이 바꿔요.",
+      "처음 배포할 때는 '처음이면 띄우기'가 서비스를 띄우고, 배포 전에 떠 있지 않던 서비스는 무중단 교체를 건너뛰어요. 그다음부터는 rollout이 바꿔요.",
       "서버에 docker rollout이 없으면 새 서버 초기화를 다시 하거나 github.com/wowu/docker-rollout 의 설치 방법을 따르세요.",
     ],
     file: { path: "docker-compose.yml", content: ROLLOUT_SAMPLE },

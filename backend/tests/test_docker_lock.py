@@ -54,3 +54,46 @@ def test_no_lock_file_no_wait(tmp_path, monkeypatch):
     r = subprocess.run([SH, "-s"], input=executor.docker_lock("docker image prune -f") + "echo pruned\n",
                        capture_output=True, text=True, encoding="utf-8", timeout=10)
     assert r.returncode == 0 and r.stdout.strip() == "pruned"
+
+
+# A docker that refuses a prune while "another" runs: busy N times, then it prunes.
+FAKE_DOCKER = """#!/bin/sh
+n=$(cat "$STATE" 2>/dev/null || echo 0)
+case "$*" in
+  *prune*)
+    if [ "$n" -lt "$BUSY" ]; then echo $((n + 1)) > "$STATE"
+      echo "Error response from daemon: a prune operation is already running" >&2; exit 1; fi
+    echo "Total reclaimed space: 0B";;
+  *) echo "ran: $*";;
+esac
+"""
+
+
+@pytest.mark.skipif(not SH, reason="needs sh")
+@pytest.mark.parametrize("busy, says", [(2, "Total reclaimed space"), (99, "이번 정리는 건너뛰어요")])
+def test_a_prune_refused_by_another_prune_tries_again_then_lets_the_deploy_through(tmp_path, monkeypatch, busy, says):
+    monkeypatch.setattr(executor, "DOCKER_LOCK", (tmp_path / "docker.lock").as_posix())
+    monkeypatch.setattr(executor, "PRUNE_PAUSE", 0)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text(FAKE_DOCKER, newline="\n")
+    (bin_ / "docker").chmod(0o755)
+    step = "docker image prune -f\necho after\n"
+    script = executor.docker_lock(step) + executor.script_text({}, step)
+    env = {"PATH": f"{bin_.as_posix()}:/usr/bin:/bin", "STATE": (tmp_path / "n").as_posix(), "BUSY": str(busy)}
+    r = subprocess.run([SH, "-s"], input=script, capture_output=True, text=True, encoding="utf-8", env=env, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert says in r.stdout and r.stdout.strip().endswith("after")
+
+
+@pytest.mark.skipif(not SH, reason="needs sh")
+def test_other_docker_failures_still_fail_the_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(executor, "DOCKER_LOCK", (tmp_path / "docker.lock").as_posix())
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text('#!/bin/sh\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n', newline="\n")
+    (bin_ / "docker").chmod(0o755)
+    step = "docker image prune -f\necho after\n"
+    r = subprocess.run([SH, "-s"], input=executor.docker_lock(step) + executor.script_text({}, step), capture_output=True,
+                       text=True, encoding="utf-8", env={"PATH": f"{bin_.as_posix()}:/usr/bin:/bin"}, timeout=30)
+    assert r.returncode == 1 and "after" not in r.stdout

@@ -628,7 +628,37 @@ def docker_lock(run: str) -> str:
             '    fi\n'
             '  fi\n'
             'fi\n'
-            "unset L\n")
+            "unset L\n") + (prune_busy() if alone else "")
+
+
+# The daemon runs one prune at a time and refuses a second ("a prune operation is already running"): a prune outside
+# Wharfline (a cron `docker system prune`) knows nothing of the lock. That prune cleans up already, so the step's prune
+# tries again a few times and is then left out, instead of failing a deploy that went well.
+PRUNE_TRIES = 6
+PRUNE_PAUSE = 10
+def prune_busy() -> str:
+    """A `docker` function for the step that tries a refused prune again."""
+    return f"""docker() {{
+  case " $* " in
+    *" prune "*)
+      _wl_try=1
+      while :; do
+        _wl_out=$(command docker "$@" 2>&1) && _wl_rc=0 || _wl_rc=$?
+        [ -n "$_wl_out" ] && printf '%s\\n' "$_wl_out"
+        case "$_wl_out" in *"prune operation is already running"*) ;; *) return $_wl_rc;; esac
+        if [ $_wl_try -ge {PRUNE_TRIES} ]; then
+          echo "다른 정리(prune)가 계속 돌고 있어서 이번 정리는 건너뛰어요. 배포에는 영향이 없어요."
+          return 0
+        fi
+        echo "서버에서 다른 정리(prune)가 돌고 있어요. {PRUNE_PAUSE}초 뒤에 다시 해 볼게요… ($_wl_try/{PRUNE_TRIES - 1})"
+        _wl_try=$((_wl_try + 1))
+        sleep {PRUNE_PAUSE}
+      done
+      ;;
+  esac
+  command docker "$@"
+}}
+"""
 
 
 # ---------- the run ----------
@@ -781,6 +811,14 @@ class AgentConn:
         if r.get("error"):
             raise StepLost(r["error"])
         return int(r.get("rc", 255))
+
+    async def output(self, command: str, stdin: str | None = None, timeout: float = 60) -> tuple[int, list[str]]:
+        """Run a command for its output, which stays out of the log."""
+        lines: list[str] = []
+        r = await HUB.call(self.t.id, {"op": "exec", "user": self.t.user, "cmd": command, "stdin": stdin}, timeout, lines.append)
+        if r.get("error"):
+            raise StepLost(r["error"])
+        return int(r.get("rc", 255)), lines
 
     async def write(self, files: list[tuple[str, str, int]]) -> None:
         """[(absolute path, text, mode)], written as the job's account inside the agent's allowed folders."""
@@ -1447,6 +1485,27 @@ async def _run_script(plan: Plan, out: Out) -> bool:
 
             await each("레지스트리 로그인", login)
 
+        # docker rollout only makes sense for a service that is up: on a first deploy (or for a service that is new,
+        # stopped or crashed) "처음이면 띄우기" / "나머지 교체" start it, and a rollout would only start a second copy,
+        # wait for it and take down the one just started. So each server's $ROLLOUT_SERVICES keeps the services that
+        # run before the steps start. When that can't be told, it stays as it is.
+        rollout_all = plan.variables.get("ROLLOUT_SERVICES", "").split()
+        rollout_now: dict[str, str] = {}
+        if rollout_all and alive and any("ROLLOUT_SERVICES" in st["run"] for st in plan.script):
+            probe = script_text(plan.variables, 'cd "$SERVICE_PATH" && docker compose ps --services --status running')
+
+            async def up_now(t: Target) -> None:
+                try:
+                    rc, lines = await conns[t.name].output(SHELL, stdin=probe)
+                except Exception:  # noqa: BLE001 - only a hint: the steps run either way
+                    return
+                if rc == 0:
+                    running = {x.strip() for x in lines}
+                    rollout_now[t.name] = " ".join(s for s in rollout_all if s in running)
+
+            await asyncio.gather(*(up_now(t) for t in alive))
+        told_rollout = False
+
         for st in plan.script:
             if not alive:
                 out.start(st["name"])
@@ -1459,11 +1518,23 @@ async def _run_script(plan: Plan, out: Out) -> bool:
             header(st["name"], st["name"])
             for cmd in [c for c in st.get("show", st["run"]).splitlines() if c.strip()][:6]:
                 out.line("", f"$ {cmd}")
-            body = ((f"export DOCKER_CONFIG={docker}\n" if docker else "") + docker_lock(st["run"])
-                    + script_text(plan.variables, st.get("pre", "") + st["run"]))
+            uses_rollout = "ROLLOUT_SERVICES" in st["run"]
+            if uses_rollout and rollout_now and not told_rollout:
+                told_rollout = True
+                for t in alive:
+                    left = [s for s in rollout_all if s not in rollout_now.get(t.name, " ".join(rollout_all)).split()]
+                    if left:
+                        out.line("", f"  [{t.name}] 배포 전에 떠 있지 않던 서비스라 무중단 교체 없이 띄워요: {', '.join(left)}")
 
-            async def step(t, conn, body=body):
-                rc = await conn.run(out, SHELL, stdin=body)
+            def body_for(t: Target, st=st, uses_rollout=uses_rollout) -> str:
+                variables = plan.variables
+                if uses_rollout and t.name in rollout_now:
+                    variables = {**variables, "ROLLOUT_SERVICES": rollout_now[t.name]}
+                return ((f"export DOCKER_CONFIG={docker}\n" if docker else "") + docker_lock(st["run"])
+                        + script_text(variables, st.get("pre", "") + st["run"]))
+
+            async def step(t, conn, body_for=body_for):
+                rc = await conn.run(out, SHELL, stdin=body_for(t))
                 if rc < 0:
                     raise StepLost(f"exit {rc} · 명령이 중간에 멈췄어요")
                 if rc != 0:
