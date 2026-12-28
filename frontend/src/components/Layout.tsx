@@ -66,8 +66,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const loc = useLocation();
   // A detail page (/jobs/abc) belongs to its list's menu.
   const route = ROUTES.find((r) => r.path === loc.pathname) ?? ROUTES.find((r) => r.path !== "/" && loc.pathname.startsWith(r.path + "/")) ?? ROUTES[0];
-  // 배포 작업 목록: wide tables, so on big screens it takes 70% of the window (never narrower than the rest).
-  const width = loc.pathname === "/jobs" ? "max-w-[max(1320px,70vw)]" : "max-w-[1320px]";
+  // 배포 작업 목록: wide tables, so it has no width limit and uses the whole window.
+  const width = loc.pathname === "/jobs" ? "max-w-none" : "max-w-[1320px]";
 
   const sections = useMemo(
     () => SECTIONS.map((s) => ({ ...s, pages: ROUTES.filter((r) => r.grp === s.grp && canSee(r.id)) })).filter((s) => s.pages.length),
