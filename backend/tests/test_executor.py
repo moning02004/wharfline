@@ -178,7 +178,9 @@ def test_refresh_compose_stops_when_the_repo_cannot_be_read(monkeypatch):
 # The fake agent takes tasks off the hub the way routers/agent.py hands them out, writes files under the test's
 # folder and runs commands with sh, so the executor ↔ agent protocol is exercised without a server.
 
-def _fake_agent(host_id: int, ran: list[str], deny_under: str | None = None):
+def _fake_agent(host_id: int, ran: list[str], deny_under: str | None = None, running: list[str] | None = None):
+    """running: the compose services the server says are up before the steps (None: that check fails, as on a
+    machine without docker). Answered here, so a test doesn't depend on whether the machine running it has docker."""
     async def serve():
         while True:
             task = await HUB.next_task(host_id, 5)
@@ -195,6 +197,10 @@ def _fake_agent(host_id: int, ran: list[str], deny_under: str | None = None):
                     with open(f["path"], "wb") as fh:
                         fh.write(base64.b64decode(f["content"]))
                     os.chmod(f["path"], f["mode"])
+            elif op["op"] == "exec" and "docker compose ps --services --status running" in (op.get("stdin") or op["cmd"]):
+                for name in running or []:
+                    HUB.line(task.id, name)
+                result = {"ok": running is not None, "rc": 0 if running is not None else 1}
             elif op["op"] == "exec":
                 ran.append(op.get("stdin") or op["cmd"])
                 r = subprocess.run(["sh", "-c", "sh -s" if op.get("stdin") else op["cmd"]], input=op.get("stdin") or "",
@@ -219,10 +225,11 @@ def _plan(svc: str, script: list[dict], host_id: int = 7001) -> executor.Plan:
     )
 
 
-def _run(plan: executor.Plan, ran: list[str], deny_under: str | None = None, online: bool = True):
+def _run(plan: executor.Plan, ran: list[str], deny_under: str | None = None, online: bool = True,
+         running: list[str] | None = None):
     async def go():
         runner.live[plan.no] = {"events": [], "done": False, "cancelled": False}
-        agent = asyncio.get_running_loop().create_task(_fake_agent(plan.targets[0].id, ran, deny_under)()) if online else None
+        agent = asyncio.get_running_loop().create_task(_fake_agent(plan.targets[0].id, ran, deny_under, running)()) if online else None
         try:
             return await executor._run_script(plan, executor.Out(plan))
         finally:
@@ -352,7 +359,7 @@ def test_a_script_gets_the_services_docker_rollout_can_replace(tmp_path):
     ran: list[str] = []
     plan = _plan(str(tmp_path / "svc"), [{"name": "교체", "run": 'for s in $ROLLOUT_SERVICES; do echo "rollout $s"; done'}])
     plan.files = [{"path": "compose.yml", "content": "services:\n  app: {image: a}\n  worker: {image: b}\n  db: {image: 'postgres:16'}\n"}]
-    ok, events = _run(plan, ran)
+    ok, events = _run(plan, ran, running=["app", "worker", "db"])
     texts = [e.get("text", "") for e in events]
     assert ok, texts
     assert "export ROLLOUT_SERVICES='app worker'" in ran[0]
