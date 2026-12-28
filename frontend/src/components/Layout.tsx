@@ -66,6 +66,8 @@ export function Layout({ children }: { children: ReactNode }) {
   const loc = useLocation();
   // A detail page (/jobs/abc) belongs to its list's menu.
   const route = ROUTES.find((r) => r.path === loc.pathname) ?? ROUTES.find((r) => r.path !== "/" && loc.pathname.startsWith(r.path + "/")) ?? ROUTES[0];
+  // 배포 작업 목록: wide tables, so on big screens it takes 70% of the window (never narrower than the rest).
+  const width = loc.pathname === "/jobs" ? "max-w-[max(1320px,70vw)]" : "max-w-[1320px]";
 
   const sections = useMemo(
     () => SECTIONS.map((s) => ({ ...s, pages: ROUTES.filter((r) => r.grp === s.grp && canSee(r.id)) })).filter((s) => s.pages.length),
@@ -100,7 +102,7 @@ export function Layout({ children }: { children: ReactNode }) {
     <div className="min-h-full flex flex-col bg-canvas">
       {/* top: brand, the sections as big tabs, search, theme and account */}
       <header className="sticky top-0 z-30 bg-surface shadow-bar">
-        <div className="max-w-[1320px] mx-auto px-4 md:px-7 min-h-16 flex items-center gap-3 md:gap-5">
+        <div className={cx(width, "mx-auto px-4 md:px-7 min-h-16 flex items-center gap-3 md:gap-5")}>
           <NavLink to="/" className="flex items-center gap-2 flex-none font-extrabold text-[16px] tracking-[-0.02em] text-fg">
             <span className="grid place-items-center size-[26px] rounded-[7px] bg-primary text-primary-fg">
               <Icon name="arrow" className="size-3.5" strokeWidth={2.6} />
@@ -152,9 +154,9 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <div className="flex-1 w-full max-w-[1320px] mx-auto px-4 md:px-7 pt-7 pb-24 flex flex-col md:flex-row gap-6 md:gap-7">
+      <div className={cx("flex-1 w-full mx-auto px-4 md:px-7 pt-7 pb-24 flex flex-col md:flex-row gap-6 md:gap-7", width)}>
         {side && section && (
-          <aside aria-label="보조 메뉴" className="md:w-[220px] flex-none flex flex-col gap-5 md:gap-6">
+          <aside aria-label="보조 메뉴" className="md:w-[160px] flex-none flex flex-col gap-5 md:gap-6">
             <nav aria-label={`${section.label} 메뉴`} className="flex md:flex-col gap-x-4 gap-y-0.5 overflow-x-auto scroll-soft">
               {section.pages.map((r) => (
                 <NavLink
