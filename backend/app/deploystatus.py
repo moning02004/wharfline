@@ -166,7 +166,8 @@ def commit_status(db: Session, repo: str, host: str, sha: str | None = None, bra
     return done("deployed", f"배포가 완료되었어요.{f' 링크를 확인해보세요. {where}' if where else ''}", True, True)
 
 
-def with_deploy_stage(db: Session, job: m.Job, build: dict[str, Any] | None, tag_now: str | None) -> dict[str, Any] | None:
+def with_deploy_stage(db: Session, job: m.Job, build: dict[str, Any] | None, tag_now: str | None,
+                      memo: dict | None = None) -> dict[str, Any] | None:
     """A successful build shown next to a job, with where its deploy to that job is (`deployStage`):
 
       waiting    an auto-deploy of it is queued (빌드 완료 대기 시간, or after the run playing now)
@@ -183,14 +184,22 @@ def with_deploy_stage(db: Session, job: m.Job, build: dict[str, Any] | None, tag
     p = runner.pending.get(job.id)
     if p and (p["build"] == bid or any(x[2] == bid for x in p["brought"])):
         return build | {"deployStage": "waiting"}
-    run = db.scalar(select(m.Run).join(m.RunBuild, m.RunBuild.run_no == m.Run.no)
-                    .where(m.RunBuild.build_id == bid, m.Run.job_id == job.id).order_by(m.Run.no.desc()).limit(1))
+    key = (bid, job.id)  # `memo`: kept while one list is made, where a job's images can share a build
+    if memo is not None and key in memo:
+        run = memo[key]
+    else:
+        run = db.scalar(select(m.Run).join(m.RunBuild, m.RunBuild.run_no == m.Run.no)
+                        .where(m.RunBuild.build_id == bid, m.Run.job_id == job.id).order_by(m.Run.no.desc()).limit(1))
+        if memo is not None:
+            memo[key] = run
     if run:
         stage = {"queued": "waiting", "approval": "approval", "run": "deploying"}.get(run.status)
         return build | {"deployStage": stage} if stage else None
     if build["tag"] and build["tag"] == tag_now:  # deployed by hand
         return None
     b = db.get(m.Build, bid)
+    if memo is not None:  # held, so the next job asking for this build finds it in the session instead of asking again
+        memo[("build", bid)] = b
     if b and _deploys_automatically(job, b) and time.time() - b.updated_at < WAIT_WINDOW:
         return build | {"deployStage": "waiting"}  # between the delay ending and the run being made
     return build

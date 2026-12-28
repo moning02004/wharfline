@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import agentinstall, agentproto, proxykit
 from .. import models as m
@@ -254,7 +254,7 @@ def delete_repo(repo_id: int, db: Session = Depends(get_db)):
 
 @router.get("/inventory")
 def list_inventory(db: Session = Depends(get_db)):
-    return [i.to_dict() for i in db.scalars(select(m.Inventory).order_by(m.Inventory.ord))]
+    return [i.to_dict() for i in db.scalars(select(m.Inventory).order_by(m.Inventory.ord).options(selectinload(m.Inventory.hosts)))]
 
 
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")

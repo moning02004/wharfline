@@ -555,25 +555,35 @@ def _of_repo(repo: str, host: str, branch: str | None = None):
     return q.where(m.Build.branch == branch) if branch else q
 
 
-def current_repo_build(db: Session, row: dict[str, Any], scope: set[str] | None = None) -> dict[str, Any] | None:
+def current_repo_build(db: Session, row: dict[str, Any], scope: set[str] | None = None,
+                       memo: dict | None = None) -> dict[str, Any] | None:
     """The build of a build repo row that matters now: the newest started of those running (with `activeCount`, how many run),
     else the newest started of all. An older build finishing while a newer one runs doesn't take its place.
 
-    `scope` limits which build repos may be shown (None = all).
+    `scope` limits which build repos may be shown (None = all). `memo`: answers kept while one list is made, where
+    several jobs often follow the same repo.
     """
     if not s.repo_allowed(scope, row["repo"]):
         return None
-    of_repo = _of_repo(row["repo"], buildrepos.host_of(row["url"]), row["branch"])
+    key = (row["repo"], buildrepos.host_of(row["url"]), row["branch"])
+    if memo is not None and key in memo:
+        return memo[key]
+    of_repo = _of_repo(*key)
     running = db.scalars(of_repo.where(m.Build.status.in_(("queued", "in_progress"))).order_by(m.Build.started_at.desc(), m.Build.id.desc())).all()
     if running:
-        return running[0].to_dict() | {"activeCount": len(running)}
-    b = db.scalar(of_repo.order_by(m.Build.started_at.desc(), m.Build.id.desc()).limit(1))
-    return b.to_dict() | {"activeCount": 0} if b else None
+        found = running[0].to_dict() | {"activeCount": len(running)}
+    else:
+        b = db.scalar(of_repo.order_by(m.Build.started_at.desc(), m.Build.id.desc()).limit(1))
+        found = b.to_dict() | {"activeCount": 0} if b else None
+    if memo is not None:
+        memo[key] = found
+    return found
 
 
-def current_build(db: Session, rows: list[dict[str, Any]], scope: set[str] | None = None) -> dict[str, Any] | None:
+def current_build(db: Session, rows: list[dict[str, Any]], scope: set[str] | None = None,
+                  memo: dict | None = None) -> dict[str, Any] | None:
     """current_repo_build over several build repo rows: a running one first, then the newest started."""
-    found = [b for r in rows if (b := current_repo_build(db, r, scope))]
+    found = [b for r in rows if (b := current_repo_build(db, r, scope, memo))]
     return max(found, key=lambda b: (b["active"], b["startedAt"], b["id"]), default=None)
 
 
@@ -587,16 +597,16 @@ def worth_showing(b: dict[str, Any] | None) -> dict[str, Any] | None:
     return None
 
 
-def job_build(db: Session, job: m.Job, scope: set[str] | None = None) -> dict[str, Any] | None:
+def job_build(db: Session, job: m.Job, scope: set[str] | None = None, memo: dict | None = None) -> dict[str, Any] | None:
     """The build of the job's main image. Rows that name no image (no version to pick, or 확인 필요) count here too,
     and so does every row of a job without images."""
     refs = buildrepos.refs_of(job.image, job.extra_images)
-    return current_build(db, [r for r in job.build_repos or [] if not r["images"] or job.image in r["images"] or not refs], scope)
+    return current_build(db, [r for r in job.build_repos or [] if not r["images"] or job.image in r["images"] or not refs], scope, memo)
 
 
-def image_build(db: Session, job: m.Job, ref: str, scope: set[str] | None = None) -> dict[str, Any] | None:
+def image_build(db: Session, job: m.Job, ref: str, scope: set[str] | None = None, memo: dict | None = None) -> dict[str, Any] | None:
     """The build of one of the job's images, by the rows that name it."""
-    return current_build(db, [r for r in job.build_repos or [] if ref in r["images"]], scope)
+    return current_build(db, [r for r in job.build_repos or [] if ref in r["images"]], scope, memo)
 
 
 def repo_builds(db: Session, row: dict[str, Any], limit: int = 5, scope: set[str] | None = None) -> list[dict[str, Any]]:

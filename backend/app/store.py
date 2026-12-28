@@ -358,18 +358,35 @@ def tag_info(img: dict, tag: str) -> dict:
     return t
 
 
-def prev_tag(db: Session, job: dict, img: dict) -> str | None:
-    """Last successful different tag, else the release tag one step below the current one."""
+def last_ok_tags(db: Session, names: list[str]) -> dict[str, str]:
+    """For each job name: the tag of its last successful run with a tag other than the job's tag now. One query for
+    a whole list (prev_tag asks per job)."""
+    if not names:
+        return {}
+    q = (select(m.Run.job, m.Run.tag).join(m.Job, m.Job.name == m.Run.job)
+         .where(m.Run.job.in_(names), m.Run.status == "ok", m.Run.tag != m.Job.tag_now)
+         .order_by(m.Run.job, m.Run.no.desc()).distinct(m.Run.job))
+    return {name: tag for name, tag in db.execute(q)}
+
+
+_ASK = object()
+
+
+def prev_tag(db: Session, job: dict, img: dict, last_ok: Any = _ASK) -> str | None:
+    """Last successful different tag, else the release tag one step below the current one. `last_ok`: that run's tag
+    (or None) when already read for a list (last_ok_tags)."""
     if not job.get("image"):
         return None
-    r = db.scalar(
-        select(m.Run)
-        .where(m.Run.job == job["name"], m.Run.status == "ok", m.Run.tag != job["tagNow"])
-        .order_by(m.Run.no.desc())
-        .limit(1)
-    )
-    if r:
-        return r.tag
+    if last_ok is _ASK:
+        r = db.scalar(
+            select(m.Run.tag)
+            .where(m.Run.job == job["name"], m.Run.status == "ok", m.Run.tag != job["tagNow"])
+            .order_by(m.Run.no.desc())
+            .limit(1)
+        )
+        last_ok = r
+    if last_ok:
+        return last_ok
     tags = [t["name"] for t in img["tags"] if not t["name"].startswith("sha-")]
     if job["tagNow"] in tags:
         i = tags.index(job["tagNow"])

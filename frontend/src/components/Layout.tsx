@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { ROUTES, useApp } from "../lib/app";
-import type { Job, Session } from "../lib/types";
+import type { Session } from "../lib/types";
 import { Assistant } from "./Assistant";
 import { Icon } from "./Icon";
 import { QuickNav } from "./QuickNav";
@@ -75,11 +75,8 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const [counts, setCounts] = useState<Record<string, number>>({});
   useEffect(() => {
-    Promise.all([api.get<Job[]>("/jobs"), api.get<{ hosts: unknown[] }[]>("/inventory"), api.get<unknown[]>("/keys")])
-      .then(([j, i, k]) => {
-        setCounts({ jobs: j.length, inventory: i.reduce((a, x) => a + x.hosts.length, 0), keys: k.length });
-      })
-      .catch(() => {});
+    // Counts only: the lists themselves are what the page asks for.
+    api.get<Record<string, number>>("/nav/counts").then(setCounts, () => {});
   }, [loc.pathname, version]);
 
 

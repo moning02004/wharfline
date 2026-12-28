@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .. import buildrepos
@@ -58,6 +58,12 @@ class ViewRows:
         self.names = member_names(db) if names is None else names
         ids = [j.id for j in jobs]
         self.secret_names = {x.job_id: list(x.var_names) for x in db.scalars(select(m.JobSecretVars).where(m.JobSecretVars.job_id.in_(ids)))} if ids else {}
+        self.last_ok = s.last_ok_tags(db, [j.name for j in jobs if j.image])
+        self.builds: dict = {}  # githooks.current_repo_build answers, by build repo
+        self._runs: dict = {}  # deploystatus.with_deploy_stage's runs, by (build, job)
+
+    def stage(self, db: Session, job: m.Job, build: dict | None, tag_now: str | None) -> dict | None:
+        return deploystatus.with_deploy_stage(db, job, build, tag_now, self._runs)
 
     def image(self, ref: str | None) -> dict:
         img = self.images.get(ref) if ref else None
@@ -77,8 +83,8 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
         **(to.view_of(rows.inventories.get(j["inventory"]), j) if to is deployers.SERVERS else to.view(db, j)),  # servers: read ahead
         "imageTags": img["tags"],
         "latestTag": img["tags"][0]["name"] if img["tags"] else None,
-        "prevTag": s.prev_tag(db, j, img),
-        "build": deploystatus.with_deploy_stage(db, job, githooks.worth_showing(githooks.job_build(db, job, scope)), job.tag_now),
+        "prevTag": s.prev_tag(db, j, img, rows.last_ok.get(job.name)),
+        "build": rows.stage(db, job, githooks.worth_showing(githooks.job_build(db, job, scope, rows.builds)), job.tag_now),
         "extraImages": [extra_view(db, job, x, scope, rows) for x in job.extra_images or []],
         # The services of the job's files that run each image, by "<ref>|<variable>", to name the versions with.
         "imageServices": bundles.image_services(job.files or []),
@@ -96,7 +102,8 @@ def extra_view(db: Session, job: m.Job, x: dict, scope: set[str] | None = None, 
     img = rows.images.get(x["ref"]) if rows else db.get(m.Image, x["ref"])
     tags = [t.name for t in img.tags] if img else []
     return {**x, "tags": tags, "latestTag": tags[0] if tags else None,
-            "build": deploystatus.with_deploy_stage(db, job, githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope)), x.get("tagNow"))}
+            "build": (rows.stage if rows else deploystatus.with_deploy_stage)(
+                db, job, githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope, rows.builds if rows else None)), x.get("tagNow"))}
 
 
 def job_views(db: Session, jobs: list[m.Job], scope: set[str] | None, who: m.Member | None,
@@ -180,7 +187,7 @@ def problem_alerts(db: Session, who: m.Member | None, shown: set[str]) -> list[d
 
 
 def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], names: dict[str, str],
-                     jobs: list[m.Job] | None = None) -> list[dict]:
+                     jobs: list[m.Job] | None = None, pending: list[m.Run] | None = None) -> list[dict]:
     """What the viewer should look at now, most serious first.
 
     Each: {kind, tone, title, sub, to (route) or run (run no to open)}. Only things the viewer can see:
@@ -196,7 +203,9 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
                 out.append({"kind": "hostKey", "tone": "bad", "title": f"{h.name} 호스트 키가 바뀌었어요",
                             "sub": f"{h.inventory.name} · {h.ip} · 확인 전까지 배포가 막혀요", "to": "/inventory", "hostId": h.id})
 
-    approvals = {r.no: r for r in db.scalars(select(m.Run).where(m.Run.status == "approval").order_by(m.Run.no))} if s.can(who, "approve") else {}
+    # `pending`: the runs waiting for approval, already read by the dashboard (those who may approve see every job's)
+    waiting = db.scalars(select(m.Run).where(m.Run.status == "approval").order_by(m.Run.no)) if pending is None else pending
+    approvals = {r.no: r for r in waiting} if s.can(who, "approve") else {}
     ready = {r.job_id: r for r in approvals.values() if r.origin == "rollback"}  # going back only waits for a yes
     if sees("jobs") or sees("runs"):
         job_ids = {j.id for j in (all_jobs(db, who) if jobs is None else jobs)}
@@ -244,11 +253,10 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
     out = [a for a in out if a["tone"] == "bad"] + problems + [a for a in out if a["tone"] != "bad"]
 
     if s.can(who, "admin"):  # the Owner can require 2FA for everyone (보안 설정)
-        members = list(db.scalars(select(m.Member)))
-        missing = sum(1 for x in members if not x.tfa)
+        total, missing = db.execute(select(func.count(), func.count().filter(m.Member.tfa.is_(False))).select_from(m.Member)).one()
         if missing:
             out.append({"kind": "tfa", "tone": "neutral", "title": f"2단계 인증 안 쓴 멤버 {missing}명",
-                        "sub": f"멤버 {len(members)}명 중 {len(members) - missing}명 사용 중", "to": "/security"})
+                        "sub": f"멤버 {total}명 중 {total - missing}명 사용 중", "to": "/security"})
     return out
 
 
@@ -259,7 +267,8 @@ def dashboard(db: Session = Depends(get_db), who: m.Member | None = Depends(view
     online = sum(1 for h in hosts if h.status == "on")
     names = member_names(db)
     jobs = all_jobs(db, who)
-    alerts = dashboard_alerts(db, who, hosts, names, jobs)
+    pending = list(db.scalars(runs_query(db, who).where(m.Run.status == "approval").order_by(m.Run.no)))
+    alerts = dashboard_alerts(db, who, hosts, names, jobs, pending)
     return {
         "me": s.me_dict(who) if who else None,
         "stats": {
@@ -271,9 +280,18 @@ def dashboard(db: Session = Depends(get_db), who: m.Member | None = Depends(view
         "alerts": alerts[:ALERT_LIMIT],
         "alertsMore": max(0, len(alerts) - ALERT_LIMIT),
         "recentRuns": [run_view(r, names) for r in db.scalars(runs_query(db, who).order_by(m.Run.no.desc()).limit(5))],
-        "pendingApprovals": [run_view(r, names) for r in db.scalars(runs_query(db, who).where(m.Run.status == "approval").order_by(m.Run.no))],
+        "pendingApprovals": [run_view(r, names) for r in pending],
         "jobs": job_views(db, jobs, scope, who, names),
     }
+
+
+@router.get("/nav/counts")
+def nav_counts(db: Session = Depends(get_db), who: m.Member | None = Depends(viewer)):
+    """The numbers beside the menus (배포 작업, 인벤토리 servers, 키), counted in the database: every page change asks."""
+    ids = s.visible_job_ids(db, who)
+    jobs = db.scalar(select(func.count()).select_from(m.Job)) if ids is None else len(ids)
+    return {"jobs": jobs, "inventory": db.scalar(select(func.count()).select_from(m.Host)),
+            "keys": db.scalar(select(func.count()).select_from(m.Key))}
 
 
 @router.get("/jobs")
