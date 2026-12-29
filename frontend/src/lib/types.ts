@@ -308,7 +308,7 @@ export interface Job {
   downServices?: string[];
   /** 올린 뒤 지켜보기 in seconds; 0: off, null: the default. */
   watch?: number | null;
-  last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null };
+  last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null; /** the newest run's number, none before the first */ no?: number | null };
   inventoryHostCount: number;
   targetLabel: string;
   targetHosts: Host[];

@@ -59,6 +59,7 @@ class ViewRows:
         ids = [j.id for j in jobs]
         self.secret_names = {x.job_id: list(x.var_names) for x in db.scalars(select(m.JobSecretVars).where(m.JobSecretVars.job_id.in_(ids)))} if ids else {}
         self.last_ok = s.last_ok_tags(db, [j.name for j in jobs if j.image])
+        self.last_runs = s.last_run_nos(db, [j.name for j in jobs])  # the list's 최근 실행 log and 승인 buttons
         self.builds: dict = {}  # githooks.current_repo_build answers, by build repo
         self._runs: dict = {}  # deploystatus.with_deploy_stage's runs, by (build, job)
 
@@ -80,6 +81,7 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
     to = deployers.of(j)
     return {
         **j,
+        "last": {**j["last"], "no": rows.last_runs.get(job.name)},
         **(to.view_of(rows.inventories.get(j["inventory"]), j) if to is deployers.SERVERS else to.view(db, j)),  # servers: read ahead
         "imageTags": img["tags"],
         "latestTag": img["tags"][0]["name"] if img["tags"] else None,

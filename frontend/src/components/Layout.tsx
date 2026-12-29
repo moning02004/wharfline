@@ -66,7 +66,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const loc = useLocation();
   // A detail page (/jobs/abc) belongs to its list's menu.
   const route = ROUTES.find((r) => r.path === loc.pathname) ?? ROUTES.find((r) => r.path !== "/" && loc.pathname.startsWith(r.path + "/")) ?? ROUTES[0];
-  // 배포 작업 목록: wide tables, so it has no width limit and uses the whole window.
+  // 배포 작업 목록: wide tables, so its page (not the top bar) has no width limit and uses the whole window.
   const width = loc.pathname === "/jobs" ? "max-w-none" : "max-w-[1320px]";
 
   const sections = useMemo(
@@ -102,7 +102,7 @@ export function Layout({ children }: { children: ReactNode }) {
     <div className="min-h-full flex flex-col bg-canvas">
       {/* top: brand, the sections as big tabs, search, theme and account */}
       <header className="sticky top-0 z-30 bg-surface shadow-bar">
-        <div className={cx(width, "mx-auto px-4 md:px-7 min-h-16 flex items-center gap-3 md:gap-5")}>
+        <div className="max-w-[1320px] mx-auto px-4 md:px-7 min-h-16 flex items-center gap-3 md:gap-5">
           <NavLink to="/" className="flex items-center gap-2 flex-none font-extrabold text-[16px] tracking-[-0.02em] text-fg">
             <span className="grid place-items-center size-[26px] rounded-[7px] bg-primary text-primary-fg">
               <Icon name="arrow" className="size-3.5" strokeWidth={2.6} />

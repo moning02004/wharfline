@@ -6,7 +6,7 @@ import { toTag } from "../lib/steps";
 import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, kubeMethod, shortImage, useRun } from "../modals/RunModals";
-import { BuildBadge, DEPLOY_STAGE, buildNo, buildState, elapsed } from "../components/BuildBadge";
+import { BuildBadge, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { openAssistant } from "../components/Assistant";
 import { Icon, type IconName } from "../components/Icon";
 import { ModalBody, ModalHead } from "../components/Modal";
@@ -24,9 +24,6 @@ import { Term } from "../components/Term";
 import { ServicesCard, upModeText } from "../components/ComposeServices";
 import { DEFAULT_WATCH, verifyText } from "../components/VerifyField";
 import { Button, Byline, Card, CardHeader, Chip, Empty, Input, KV, Loading, PageHeader, Dot, Seg, Select, StatusPill, TableWrap, cx } from "../components/ui";
-
-/** Two long versions side by side (1.27.3-alpine, 1.27.4-alpine) would push 배포하기 out of the table. */
-export const longTag = (j: Job) => `${j.tagNow}${j.latestTag}`.length > 14;
 
 /** The job list, refreshed every few seconds while a CI build or a deploy is in progress. */
 function useJobs() {
@@ -112,51 +109,10 @@ export function useJobActions(afterDelete?: () => void) {
   return { menuItems, runButton, rollbackButton, edit };
 }
 
-/** The job list's 상태: the same words as everywhere else; a job that never ran says 배포 전. */
 /** The builds of a job's images, one per build repo (images built by the same repo share it). */
 function jobBuilds(j: Job): Build[] {
   const all = [j.build, ...(j.extraImages ?? []).map((x) => x.build)].filter((b): b is Build => !!b);
   return all.filter((b, i) => all.findIndex((o) => o.id === b.id) === i);
-}
-
-/** Under 상태: what the image builds are doing. Running beats finished; several at once are counted, not listed. */
-function BuildLine({ job }: { job: Job }) {
-  const builds = jobBuilds(job);
-  if (!builds.length) return null;
-  const running = builds.filter((b) => b.active);
-  const failed = builds.filter((b) => b.status === "failure");
-  const deploying = builds.filter((b) => b.status === "success" && b.deployStage);
-  const done = builds.filter((b) => b.status === "success" && !b.deployStage);
-  let tone: "accent" | "ok" | "bad", text: string, title: string | undefined;
-  if (running.length) {
-    const count = running.reduce((n, b) => n + Math.max(1, b.activeCount ?? 1), 0);
-    const b = running.reduce((a, x) => (x.startedAt > a.startedAt ? x : a));
-    tone = "accent";
-    text = running.length > 1 ? `빌드 중 ${count}개` : count > 1 ? `빌드 중 ${buildNo(b)} 외 ${count - 1}건` : `빌드 중 ${buildNo(b)} · ${elapsed(b.startedAt)}`;
-    title = running.map((x) => `${x.repo} ${buildNo(x)}${x.step ? ` · ${x.step}` : ""}`).join("\n");
-  } else if (failed.length) {
-    tone = "bad";
-    text = failed.length > 1 ? `빌드 실패 ${failed.length}개` : `빌드 실패 ${buildNo(failed[0])}`;
-    title = failed.map((x) => `${x.repo} ${buildNo(x)}`).join("\n");
-  } else if (deploying.length) {
-    // 배포 중 beats 승인 대기 beats 배포 대기: the furthest along says where the new version is.
-    const b = ["deploying", "approval", "waiting"].map((st) => deploying.find((x) => x.deployStage === st)).find(Boolean)!;
-    tone = "accent";
-    text = `${DEPLOY_STAGE[b.deployStage!]} ${buildNo(b)}${b.tag ? ` → ${b.tag}` : ""}`;
-    title = deploying.map((x) => `${x.repo} ${buildNo(x)} · ${DEPLOY_STAGE[x.deployStage!]}`).join("\n");
-  } else if (done.length) {
-    tone = "ok";
-    text = done.length > 1 ? "빌드 성공 · 새 버전 있음" : `빌드 성공 ${buildNo(done[0])}${done[0].tag ? ` → ${done[0].tag}` : ""}`;
-    title = done.map((x) => `${x.repo} ${buildNo(x)}${x.tag ? ` → ${x.tag}` : ""}`).join("\n");
-  } else return null;
-  const color = { accent: "text-accent", ok: "text-ok", bad: "text-bad" }[tone];
-  const dot = { accent: "bg-accent animate-pulse-dot", ok: "bg-ok", bad: "bg-bad" }[tone];
-  return (
-    <div className={cx("mt-1 flex items-center justify-center gap-1.5 text-[11.5px] whitespace-nowrap", color)} title={title}>
-      <span className={cx("size-1.5 rounded-full flex-none", dot)} />
-      {text}
-    </div>
-  );
 }
 
 /** The job's web links (작업 편집 → 링크): open in a new tab without opening the job. */
@@ -224,20 +180,20 @@ function BuildRepoLines({ job }: { job: Job }) {
 }
 
 /** 설정 column: only the switches that are on (an off switch is the default and says nothing), plus 확인 필요. */
+/** 설정: 자동 배포 and 승인 필요, always both, one per line: colored when on, gray when off. */
 function JobFlags({ job: j }: { job: Job }) {
+  const paused = j.hook && j.hookHold?.paused;
   const flags: { on: boolean; tone: "warn" | "accent"; icon: IconName; label: string; title: string }[] = [
-    { on: j.protected, tone: "warn", icon: "lock", label: "승인 필요", title: "Owner·Admin이 아니면 승인을 받아야 배포돼요" },
-    j.hookHold?.paused
-      ? { on: j.hook, tone: "warn", icon: "alert", label: "자동 배포 멈춤", title: `${j.hookHold.paused.reason} · 작업 화면에서 다시 켤 수 있어요` }
-      : { on: j.hook, tone: "accent", icon: "refresh", label: "자동 배포", title: autoDeployText(j) },
+    paused
+      ? { on: true, tone: "warn", icon: "alert", label: "자동 배포 멈춤", title: `${j.hookHold!.paused!.reason} · 작업 화면에서 다시 켤 수 있어요` }
+      : { on: j.hook, tone: "accent", icon: "refresh", label: "자동 배포", title: j.hook ? autoDeployText(j) : "자동 배포가 꺼져 있어요. 직접 실행할 때만 배포돼요" },
+    { on: j.protected, tone: "warn", icon: "lock", label: "승인 필요", title: j.protected ? "Owner·Admin이 아니면 승인을 받아야 배포돼요" : "승인 없이 배포돼요" },
   ];
-  const on = flags.filter((f) => f.on);
-  if (!on.length && !needsCheck(j)) return <span className="text-faint text-[12px]" title="승인 없이, 직접 실행할 때만 배포돼요">직접 배포</span>;
   return (
-    <span className="inline-flex flex-wrap gap-1">
-      {on.map((f) => (
+    <span className="inline-flex flex-col items-start gap-1">
+      {flags.map((f) => (
         <span key={f.label} title={f.title}>
-          <Chip tone={f.tone} icon={f.icon}>
+          <Chip tone={f.on ? f.tone : "neutral"} icon={f.icon} className={f.on ? undefined : "!text-faint"}>
             {f.label}
           </Chip>
         </span>
@@ -365,6 +321,7 @@ export function Jobs() {
   const data = useJobs();
   const { can, openModal } = useApp();
   const { menuItems, runButton, rollbackButton } = useJobActions();
+  const { openLog } = useRun();
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [sort, setSort] = useStored<JobSort>("wharfline-jobs-sort", "problems", ["problems", "deployed", "created", "name"]);
@@ -504,22 +461,23 @@ export function Jobs() {
             <table className="tbl">
               <thead>
                 <tr>
-                  <th className="w-[24%]">작업</th>
-                  <th className="min-w-[230px]">
+                  <th className="w-[22%]">작업</th>
+                  <th className="w-[1%] whitespace-nowrap">설정</th>
+                  <th className="w-[15%]">
                     <Term k="inventory">대상</Term>
                   </th>
-                  <th>상태</th>
                   <th>
                     <Term k="tag">지금 버전</Term>
                   </th>
-                  <th>설정</th>
+                  <th>상태</th>
+                  <th>최근 실행</th>
                   <th className="w-[1%]" />
                 </tr>
               </thead>
               <tbody>
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="!text-center text-muted py-10">
+                    <td colSpan={7} className="!text-center text-muted py-10">
                       {empty}
                     </td>
                   </tr>
@@ -533,27 +491,38 @@ export function Jobs() {
                       <Byline label="생성자" name={j.createdByName} />
                       <JobLinks job={j} className="mt-1" />
                     </td>
+                    <td className="whitespace-nowrap">
+                      <JobFlags job={j} />
+                    </td>
                     <td>
                       <TargetCell job={j} max={2} />
                     </td>
                     <td>
-                      <DeployState status={j.last.status} />
-                      <span className="block text-muted text-[12px] tabular-nums mt-0.5">{when(j)}</span>
-                      <BuildLine job={j} />
-                    </td>
-                    <td>
                       <span className="font-mono text-[12.5px]">{j.image ? j.tagNow || "-" : <span className="text-faint font-sans">-</span>}</span>
                       {j.latestTag && j.latestTag !== j.tagNow && (
-                        <span className={longTag(j) ? "block mt-1" : "ml-1.5"} title="레지스트리에 더 새 버전이 있어요">
-                          <Chip tone="accent">
-                            새 버전 <span className="font-mono">{j.latestTag}</span>
+                        <span className="block mt-1" title="레지스트리에 더 새 버전이 있어요">
+                          <Chip tone="accent" mono>
+                            {j.latestTag}
                           </Chip>
                         </span>
                       )}
                     </td>
-                    <td>
-                      <JobFlags job={j} />
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <DeployState status={j.last.status} />
+                        {j.last.no != null && (
+                          <Button size="sm" variant="ghost" icon="list" title={`#${j.last.no} 실행 로그 보기`} onClick={() => openLog(j.last.no!)}>
+                            로그
+                          </Button>
+                        )}
+                      </span>
+                      {j.last.status === "approval" && j.last.no != null && can("approve") && (
+                        <span className="block mt-1.5">
+                          <ApprovalButtons no={j.last.no} />
+                        </span>
+                      )}
                     </td>
+                    <td className="text-muted text-[12.5px] tabular-nums whitespace-nowrap">{when(j)}</td>
                     <td className="!text-right whitespace-nowrap">{actions(j)}</td>
                   </tr>
                 ))}

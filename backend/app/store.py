@@ -369,6 +369,14 @@ def last_ok_tags(db: Session, names: list[str]) -> dict[str, str]:
     return {name: tag for name, tag in db.execute(q)}
 
 
+def last_run_nos(db: Session, names: list[str]) -> dict[str, int]:
+    """For each job name: the number of its newest run, whatever its status. One query for a whole list."""
+    if not names:
+        return {}
+    q = select(m.Run.job, m.Run.no).where(m.Run.job.in_(names)).order_by(m.Run.job, m.Run.no.desc()).distinct(m.Run.job)
+    return {name: no for name, no in db.execute(q)}
+
+
 _ASK = object()
 
 
