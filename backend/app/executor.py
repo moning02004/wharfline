@@ -628,7 +628,7 @@ def docker_lock(run: str) -> str:
             '    fi\n'
             '  fi\n'
             'fi\n'
-            "unset L\n") + (prune_busy() if alone else "")
+            "unset L\n") + docker_retry()
 
 
 # The daemon runs one prune at a time and refuses a second ("a prune operation is already running"): a prune outside
@@ -636,8 +636,16 @@ def docker_lock(run: str) -> str:
 # tries again a few times and is then left out, instead of failing a deploy that went well.
 PRUNE_TRIES = 6
 PRUNE_PAUSE = 10
-def prune_busy() -> str:
-    """A `docker` function for the step that tries a refused prune again."""
+# A pull can lose a layer it is unpacking ("failed to extract layer … lchown … no such file or directory") when a prune
+# outside Wharfline runs meanwhile, or another pull unpacks the same layer. Pulling again gets it.
+PULL_TRIES = 3
+PULL_PAUSE = 5
+PULL_LOST = "failed to extract layer"
+
+
+def docker_retry() -> str:
+    """A `docker` function for the step: a refused prune and a pull (or an `up` that pulls) that lost a layer try
+    again. Everything else runs as it is."""
     return f"""docker() {{
   case " $* " in
     *" prune "*)
@@ -653,6 +661,21 @@ def prune_busy() -> str:
         echo "서버에서 다른 정리(prune)가 돌고 있어요. {PRUNE_PAUSE}초 뒤에 다시 해 볼게요… ($_wl_try/{PRUNE_TRIES - 1})"
         _wl_try=$((_wl_try + 1))
         sleep {PRUNE_PAUSE}
+      done
+      ;;
+    *" pull "*|*" up "*)
+      _wl_log=$(mktemp 2>/dev/null) || {{ command docker "$@"; return $?; }}
+      _wl_try=1
+      while :; do
+        {{ command docker "$@" 2>&1; echo $? > "$_wl_log.rc"; }} | tee "$_wl_log"
+        _wl_rc=$(cat "$_wl_log.rc" 2>/dev/null || echo 1)
+        if [ "$_wl_rc" = 0 ] || ! grep -q "{PULL_LOST}" "$_wl_log" || [ $_wl_try -ge {PULL_TRIES} ]; then
+          rm -f "$_wl_log" "$_wl_log.rc"
+          return $_wl_rc
+        fi
+        echo "이미지를 받다가 풀던 층이 사라졌어요(서버의 다른 정리나 동시에 받는 배포 때문일 수 있어요). {PULL_PAUSE}초 뒤에 다시 받을게요… ($_wl_try/{PULL_TRIES - 1})"
+        _wl_try=$((_wl_try + 1))
+        sleep {PULL_PAUSE}
       done
       ;;
   esac

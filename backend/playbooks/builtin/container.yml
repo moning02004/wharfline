@@ -58,6 +58,11 @@
           environment: "{{ {'DOCKER_CONFIG': docker_dir.path} if docker_dir.path is defined else {} }}"
           register: pull
           changed_when: "'Downloaded newer image' in pull.stdout"
+          # 서버의 다른 정리(prune)나 동시에 받는 배포 때문에 풀던 층이 사라지면 다시 받아요.
+          retries: 2
+          delay: 5
+          until: pull.rc == 0 or 'failed to extract layer' not in ((pull.stderr | default('')) ~ (pull.stdout | default('')))
+          failed_when: pull.rc != 0
       always:
         - name: Registry logout
           when: docker_dir.path is defined

@@ -97,3 +97,50 @@ def test_other_docker_failures_still_fail_the_step(tmp_path, monkeypatch):
     r = subprocess.run([SH, "-s"], input=executor.docker_lock(step) + executor.script_text({}, step), capture_output=True,
                        text=True, encoding="utf-8", env={"PATH": f"{bin_.as_posix()}:/usr/bin:/bin"}, timeout=30)
     assert r.returncode == 1 and "after" not in r.stdout
+
+
+# A docker whose pull loses a layer the first LOST times (a prune outside Wharfline removed it while unpacking).
+FAKE_PULL = """#!/bin/sh
+n=$(cat "$STATE" 2>/dev/null || echo 0)
+case "$*" in
+  *pull*)
+    echo "922c0822c8dd Extracting 7B"
+    if [ "$n" -lt "$LOST" ]; then echo $((n + 1)) > "$STATE"
+      echo "failed to extract layer (application/vnd.oci.image.layer.v1.tar+gzip sha256:922c) to overlayfs: failed to Lchown: no such file or directory" >&2; exit 1; fi
+    echo "Pulled";;
+  *) echo "ran: $*";;
+esac
+"""
+
+
+def _pull(tmp_path, monkeypatch, lost: int, docker: str = FAKE_PULL):
+    monkeypatch.setattr(executor, "DOCKER_LOCK", (tmp_path / "docker.lock").as_posix())
+    monkeypatch.setattr(executor, "PULL_PAUSE", 0)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text(docker, newline="\n")
+    (bin_ / "docker").chmod(0o755)
+    step = "docker compose pull\necho after\n"
+    env = {"PATH": f"{bin_.as_posix()}:/usr/bin:/bin", "STATE": (tmp_path / "n").as_posix(), "LOST": str(lost)}
+    return subprocess.run([SH, "-s"], input=executor.docker_lock(step) + executor.script_text({}, step), capture_output=True,
+                          text=True, encoding="utf-8", env=env, timeout=30)
+
+
+@pytest.mark.skipif(not SH, reason="needs sh")
+def test_a_pull_that_lost_a_layer_pulls_again(tmp_path, monkeypatch):
+    r = _pull(tmp_path, monkeypatch, lost=2)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("다시 받을게요") == 2 and "Pulled" in r.stdout and r.stdout.strip().endswith("after")
+
+
+@pytest.mark.skipif(not SH, reason="needs sh")
+def test_a_pull_that_keeps_losing_layers_fails_after_three_tries(tmp_path, monkeypatch):
+    r = _pull(tmp_path, monkeypatch, lost=99)
+    assert r.returncode == 1 and "after" not in r.stdout
+    assert r.stdout.count("Extracting") == executor.PULL_TRIES
+
+
+@pytest.mark.skipif(not SH, reason="needs sh")
+def test_a_pull_that_fails_otherwise_is_not_tried_again(tmp_path, monkeypatch):
+    r = _pull(tmp_path, monkeypatch, lost=0, docker='#!/bin/sh\necho "pull access denied, repository does not exist"\nexit 1\n')
+    assert r.returncode == 1 and "다시 받을게요" not in r.stdout and "after" not in r.stdout
