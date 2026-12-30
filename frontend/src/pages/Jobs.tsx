@@ -6,7 +6,7 @@ import { toTag } from "../lib/steps";
 import type { Build, BuildRepo, Job, JobImage, Run } from "../lib/types";
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { ApprovalButtons, PlaybookLine, kubeMethod, shortImage, useRun } from "../modals/RunModals";
-import { BuildBadge, buildNo, buildState, elapsed } from "../components/BuildBadge";
+import { BuildBadge, DEPLOY_STAGE, buildNo, buildState, elapsed } from "../components/BuildBadge";
 import { openAssistant } from "../components/Assistant";
 import { Icon, type IconName } from "../components/Icon";
 import { ModalBody, ModalHead } from "../components/Modal";
@@ -113,6 +113,47 @@ export function useJobActions(afterDelete?: () => void) {
 function jobBuilds(j: Job): Build[] {
   const all = [j.build, ...(j.extraImages ?? []).map((x) => x.build)].filter((b): b is Build => !!b);
   return all.filter((b, i) => all.findIndex((o) => o.id === b.id) === i);
+}
+
+/** Under 상태: what the image builds are doing, without versions (the tooltip has them). Running beats finished;
+ * several at once are counted, not listed. */
+function BuildLine({ job }: { job: Job }) {
+  const builds = jobBuilds(job);
+  if (!builds.length) return null;
+  const running = builds.filter((b) => b.active);
+  const failed = builds.filter((b) => b.status === "failure");
+  const deploying = builds.filter((b) => b.status === "success" && b.deployStage);
+  const done = builds.filter((b) => b.status === "success" && !b.deployStage);
+  let tone: "accent" | "ok" | "bad", text: string, title: string | undefined;
+  if (running.length) {
+    const count = running.reduce((n, b) => n + Math.max(1, b.activeCount ?? 1), 0);
+    const b = running.reduce((a, x) => (x.startedAt > a.startedAt ? x : a));
+    tone = "accent";
+    text = running.length > 1 ? `빌드 중 ${count}개` : count > 1 ? `빌드 중 ${buildNo(b)} 외 ${count - 1}건` : `빌드 중 ${buildNo(b)} · ${elapsed(b.startedAt)}`;
+    title = running.map((x) => `${x.repo} ${buildNo(x)}${x.step ? ` · ${x.step}` : ""}`).join("\n");
+  } else if (failed.length) {
+    tone = "bad";
+    text = failed.length > 1 ? `빌드 실패 ${failed.length}개` : `빌드 실패 ${buildNo(failed[0])}`;
+    title = failed.map((x) => `${x.repo} ${buildNo(x)}`).join("\n");
+  } else if (deploying.length) {
+    // 배포 중 beats 승인 대기 beats 배포 대기: the furthest along says where the new version is.
+    const b = ["deploying", "approval", "waiting"].map((st) => deploying.find((x) => x.deployStage === st)).find(Boolean)!;
+    tone = "accent";
+    text = `${DEPLOY_STAGE[b.deployStage!]} ${buildNo(b)}`;
+    title = deploying.map((x) => `${x.repo} ${buildNo(x)} · ${DEPLOY_STAGE[x.deployStage!]}${x.tag ? ` → ${x.tag}` : ""}`).join("\n");
+  } else if (done.length) {
+    tone = "ok";
+    text = done.length > 1 ? `빌드 성공 ${done.length}개` : `빌드 성공 ${buildNo(done[0])}`;
+    title = done.map((x) => `${x.repo} ${buildNo(x)}${x.tag ? ` → ${x.tag}` : ""}`).join("\n");
+  } else return null;
+  const color = { accent: "text-accent", ok: "text-ok", bad: "text-bad" }[tone];
+  const dot = { accent: "bg-accent animate-pulse-dot", ok: "bg-ok", bad: "bg-bad" }[tone];
+  return (
+    <div className={cx("mt-1 flex items-center gap-1.5 text-[11.5px] whitespace-nowrap", color)} title={title}>
+      <span className={cx("size-1.5 rounded-full flex-none", dot)} />
+      {text}
+    </div>
+  );
 }
 
 /** The job's web links (작업 편집 → 링크): open in a new tab without opening the job. */
@@ -516,6 +557,7 @@ export function Jobs() {
                           </Button>
                         )}
                       </span>
+                      <BuildLine job={j} />
                       {j.last.status === "approval" && j.last.no != null && can("approve") && (
                         <span className="block mt-1.5">
                           <ApprovalButtons no={j.last.no} />
