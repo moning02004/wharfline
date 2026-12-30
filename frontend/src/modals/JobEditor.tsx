@@ -434,6 +434,8 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   // File + script jobs: take the files from the repo at each deploy; 변경 감지: ask when they changed.
   const [takeFromRepo, setTakeFromRepo] = useState(!!src);
   const [detect, setDetect] = useState(job?.detectChanges ?? false);
+  // 이미지마다 버전: one variable read by different images gives each its own version (new jobs; jobs made before: off).
+  const [perImage, setPerImage] = useState(job?.tagPerImage ?? true);
   const [steps, setSteps] = useState<StepDraft[]>(() => (job?.script ?? []).map((st) => ({ ...st, id: ++stepSeq })));
   const [servicePath, setServicePath] = useState(job?.servicePath ?? "");
   const [runUser, setRunUser] = useState(job?.runUser ?? "");
@@ -886,6 +888,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     // File + script jobs: where the files come from; { url: "" } takes it off.
     ...(source === "script" ? { repoSource: takeFromRepo ? { url: url.trim(), branch: branch.trim() || "main", path: path.trim(), key: reused ? NO_KEY : key } : { url: "" } } : {}),
     detectChanges: ((source === "script" && takeFromRepo) || (source === "compose" && composeFrom === "git")) && detect,
+    tagPerImage: perImage,
     buildRepos: usedRepos.map((r) => ({ url: r.url.trim(), branch: r.branch.trim(), images: pickedImages(r, imageChoices), on: r.on })),
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     ...(fixedSafety ? {} : { sites: sites.filter((x) => x.domain.trim() || x.target.trim()).map((x) => ({ domain: x.domain.trim(), target: x.target.trim() })) }),
@@ -1262,6 +1265,32 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
       desc="지난 배포 이후 저장소 파일이 바뀌었으면, 배포 창에서 바뀐 내용을 확인해야 배포돼요. 자동 배포는 승인을 기다려요. 끄면 바뀐 파일이 그대로 배포돼요."
     />
   );
+  // 설정 page: which `image:` lines follow a version.
+  const tracked = fileImages.filter((fi) => !fi.fixed);
+  // Tracked images by the tag variable they read: one variable, one version for all of them.
+  const trackedGroups = [
+    ...tracked
+      .reduce((m, fi) => {
+        const v = fi.tagVar || "IMAGE_TAG";
+        const name = fi.ref.split("/").pop() ?? fi.ref;
+        const names = m.get(v) ?? [];
+        if (!names.includes(name)) names.push(name);
+        return m.set(v, names);
+      }, new Map<string, string[]>())
+      .entries(),
+  ];
+  // 이미지마다 버전: images that read one variable, with the choice between a version each and one for all.
+  const sharedHints = trackedGroups
+    .filter(([, names]) => names.length > 1)
+    .map(([v, names]) => (
+      <Hint key={v}>
+        {names.join(", ")}는 같은 변수 <span className="font-mono">${v}</span>를 써요.{" "}
+        {perImage ? "버전은 이미지마다 따로 골라요." : "항상 같은 버전으로 올라가요."}{" "}
+        <button type="button" className="link" onClick={() => setPerImage(!perImage)}>
+          {perImage ? "항상 같은 버전으로 묶기" : "이미지마다 따로 고르기"}
+        </button>
+      </Hint>
+    ));
   const deployFiles = (
     <>
       <Field
@@ -1319,13 +1348,13 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
             onDirty={setFilesDirty}
           />
           {scriptCompose?.content && <ComposePreview content={scriptCompose.content} servicePath={servicePath} jobName={name} fileName={scriptCompose.path} />}
+          {sharedHints}
         </>
       )}
     </>
   );
 
   // 설정 page: which `image:` lines follow a version. Checking one writes ${NAME_TAG} into the file.
-  const tracked = fileImages.filter((fi) => !fi.fixed);
   const fromRepo = source === "compose" && composeFrom === "git";
   const openImages = () =>
     openModal(
@@ -1344,18 +1373,6 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
       ),
       "md",
     );
-  // Tracked images by the tag variable they read: one variable, one version for all of them.
-  const trackedGroups = [
-    ...tracked
-      .reduce((m, fi) => {
-        const v = fi.tagVar || "IMAGE_TAG";
-        const name = fi.ref.split("/").pop() ?? fi.ref;
-        const names = m.get(v) ?? [];
-        if (!names.includes(name)) names.push(name);
-        return m.set(v, names);
-      }, new Map<string, string[]>())
-      .entries(),
-  ];
   // Under 자동 배포: which images it watches, with 설정하기 to change them.
   const trackedRow = (
     <div className="flex flex-col gap-2 px-3.5 pb-3">
@@ -1371,19 +1388,15 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
       {tracked.length > 0 ? (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap gap-1.5">
-            {trackedGroups.map(([v, names]) => (
-              <Chip key={v} mono tone="ok">
-                {names.join(" + ")}
-              </Chip>
-            ))}
+            {trackedGroups.flatMap(([v, names]) =>
+              (perImage && names.length > 1 ? names.map((n) => [n]) : [names]).map((group) => (
+                <Chip key={`${v}:${group.join("+")}`} mono tone="ok">
+                  {group.join(" + ")}
+                </Chip>
+              )),
+            )}
           </div>
-          {trackedGroups
-            .filter(([, names]) => names.length > 1)
-            .map(([v, names]) => (
-              <Hint key={v}>
-                {names.join(", ")}는 같은 변수 <span className="font-mono">${v}</span>를 써서 항상 같은 버전으로 올라가요.
-              </Hint>
-            ))}
+          {sharedHints}
         </div>
       ) : (
         fileImages.length > 0 && <Hint className="text-warn">추적하는 이미지가 없으면 새 버전을 알 수 없어서 자동 배포가 일어나지 않아요.</Hint>
@@ -1419,6 +1432,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                   {detectField}
                   {composeText && <pre className="m-0 max-h-[180px] overflow-auto scroll-soft rounded-lg bg-surface-2 border border-line p-3 font-mono text-[12px]">{composeText}</pre>}
                   <ComposePreview content={composeText} servicePath={servicePath} jobName={name} />
+                  {sharedHints}
                 </>
               ) : (
                 <>
@@ -1432,6 +1446,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     onChange={(e) => setComposeText(e.target.value)}
                   />
                   <ComposePreview content={composeText} servicePath={servicePath} jobName={name} />
+                  {sharedHints}
                   <label className="text-[12.5px] text-muted">
                     또는 파일 열기{" "}
                     <input
@@ -1517,6 +1532,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                   onDirty={setFilesDirty}
                 />
                 {scriptCompose?.content && <ComposePreview content={scriptCompose.content} servicePath={servicePath} jobName={name} fileName={scriptCompose.path} />}
+                {sharedHints}
                 {fileImages.length > 0 && (
                   <Field label="추적하는 이미지">
                     <div className="flex flex-col rounded-lg border border-line divide-y divide-line">

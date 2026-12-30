@@ -230,7 +230,8 @@ def test_required_variable_with_a_message_is_a_tag_variable(client, login):
     ]
     assert bundles.split_image("ghcr.io/a/b:${V:?see docs/x: here}") == ("ghcr.io/a/b", "${V:?see docs/x: here}")
 
-    r = client.post("/api/jobs", json=script_job("bundle · required") | {"files": [{"path": "docker-compose.yml", "content": compose}]})
+    # one version for both (이미지마다 버전 off, as jobs made before it); with it on see test_per_image_versions.py
+    r = client.post("/api/jobs", json=script_job("bundle · required") | {"files": [{"path": "docker-compose.yml", "content": compose}], "tagPerImage": False})
     assert r.status_code == 200, r.text
     tracked = {x["ref"]: x for x in r.json()["extraImages"]}
     assert tracked["ghcr.io/acme/req-backend"]["var"] == tracked["ghcr.io/acme/req-frontend"]["var"] == "WHARFLINE_VERSION"

@@ -419,6 +419,33 @@ def split_image(value: str) -> tuple[str, str | None]:
     return (value[:colon], value[colon + 1:]) if colon >= 0 else (value, None)
 
 
+def per_image_files(files: list[dict], extras: list[dict] | None) -> list[dict]:
+    """이미지마다 버전: the image: lines of an image whose file variable other images read too (`web:${TAG}`) are
+    pointed at the image's own variable (`web:${WEB_TAG}`, which the run exports), so each image gets its own version.
+    Only the copy a run uploads changes; the job's files and the repo stay as written."""
+    moves = {(x["ref"], x["fileVar"]): x["var"] for x in extras or [] if x.get("fileVar") and x.get("var")}
+    if not moves:
+        return files
+    from .store import parse_image
+
+    def fix(m: re.Match) -> str:
+        value = m.group(1)
+        ref, tag = split_image(value)
+        tv = TAG_VAR.match(tag or "")
+        if not tv or "${" in ref:
+            return m.group(0)
+        try:
+            var = moves.get((parse_image(ref)[0], tv.group(1)))
+        except Exception:  # noqa: BLE001 - not an image name Wharfline tracks
+            return m.group(0)
+        if not var:
+            return m.group(0)
+        start = m.start(1) - m.start(0)
+        return m.group(0)[:start] + f"{ref}:${{{var}_TAG}}" + m.group(0)[start + len(value):]
+
+    return [{**f, "content": IMAGE_LINE.sub(fix, f.get("content") or "")} for f in files]
+
+
 def image_services(files: list[dict]) -> dict[str, list[str]]:
     """The services of compose / Kubernetes files that run each image whose version is picked at deploy time, by
     "<ref>|<variable>" (file_images: "" for ${IMAGE_TAG}, else the variable without _TAG). Compose services by name,

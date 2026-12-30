@@ -107,7 +107,7 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
         "build": rows.stage(db, job, githooks.worth_showing(githooks.job_build(db, job, scope, rows.builds)), job.tag_now),
         "extraImages": [extra_view(db, job, x, scope, rows) for x in job.extra_images or []],
         # The services of the job's files that run each image, by "<ref>|<variable>", to name the versions with.
-        "imageServices": bundles.image_services(job.files or []),
+        "imageServices": image_services_of(job),
         "canEdit": s.can_edit(who, job),
         # Who made the job: their name, or the email when the account is gone; None for jobs made before this was kept.
         "createdByName": rows.names.get(job.created_by, job.created_by) if job.created_by else None,
@@ -420,6 +420,7 @@ class JobIn(BaseModel):
     buildRepos: list[BuildRepoIn] | None = None  # None: none on create, keep the saved ones on edit
     repoSource: RepoSourceIn | None = None  # file + script jobs; None: none on create, keep it on edit
     detectChanges: bool | None = None  # ask before deploying repo files that changed; None: off on create, keep on edit
+    tagPerImage: bool | None = None  # one variable read by different images: a version each. None: on for new jobs, keep on edit
     links: list[LinkIn] | None = None  # web links of the deployed service. None: none on create, keep the saved ones on edit
     sites: list[SiteIn] | None = None  # 도메인 (app/jobsites.py). None: none on create, keep the saved ones on edit
     verify: verifier.VerifyIn | None = None  # 배포 후 확인 (app/verify.py). None: off on create, keep it on edit
@@ -487,7 +488,7 @@ NO_EDIT = "이 작업을 고칠 권한이 없어요."
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "verify": "배포 후 확인", "up": "배포 방식", "watch": "올린 뒤 지켜보기",
+    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "perImage": "이미지마다 버전", "verify": "배포 후 확인", "up": "배포 방식", "watch": "올린 뒤 지켜보기",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -662,23 +663,67 @@ def with_site_links(links: list[dict[str, str]] | None, sites: list[dict[str, st
     return out or None
 
 
-def derived_images(db: Session, files: list[dict] | None, current: list[dict] | None) -> tuple[str | None, list[dict]]:
+def image_services_of(job: m.Job) -> dict[str, list[str]]:
+    """bundles.image_services, with each image of 이미지마다 버전 under its own variable too."""
+    out = bundles.image_services(job.files or [])
+    for x in job.extra_images or []:
+        if x.get("fileVar"):
+            key = "" if x["fileVar"] == "IMAGE_TAG" else re.sub(r"_TAG$", "", x["fileVar"])
+            out[f"{x['ref']}|{x['var']}"] = out.get(f"{x['ref']}|{key}", [])
+    return out
+
+
+def derived_images(db: Session, files: list[dict] | None, current: list[dict] | None,
+                   per_image: bool = False) -> tuple[str | None, list[dict]]:
     """SSH script jobs track what their files name, so nobody enters it twice.
 
     Returns (main image ref, other watched images). `${IMAGE_TAG}` is the main image; `${NAME_TAG}` becomes
     variable NAME; a written tag is watched too (a new push redeploys, the file decides the version).
+
+    per_image (the job's 이미지마다 버전): a variable read by different images gives each image a variable of its own
+    (fileVar keeps the one the file reads; executor.per_image_files points the image: lines at theirs), so
+    `api:${TAG}` and `web:${TAG}` get a version each. Off: they share one version, as before.
     """
     before = {(x["ref"], x.get("var", "")): x for x in current or []}
-    main: str | None = None
-    out: list[dict] = []
+    found: list[tuple[str, dict]] = []
     for it in bundles.file_images(files or []):
         try:
-            ref, _ = s.parse_image(it["ref"])  # docker.io/library/... for Docker Hub names
+            found.append((s.parse_image(it["ref"])[0], it))  # docker.io/library/... for Docker Hub names
         except HTTPException:
             continue
-        if it["var"] == "":
+    readers: dict[str, set[str]] = {}
+    for ref, it in found:
+        if it.get("tagVar"):
+            readers.setdefault(it["tagVar"], set()).add(ref)
+    shared = {v for v, refs in readers.items() if len(refs) > 1} if per_image else set()
+    main: str | None = None
+    out: list[dict] = []
+    taken = {(it["var"] or "") for _, it in found if it.get("tagVar") not in shared}
+
+    def own_var(ref: str, file_var: str) -> str:
+        """The variable of an image whose file variable other images read too: the one it had, else from its name."""
+        had = next((x["var"] for x in current or [] if x["ref"] == ref and x.get("fileVar") == file_var), "")
+        base = had or repofiles.var_name(ref) or "IMAGE"
+        name, n = base, 2
+        while name in taken or not VAR_RE.match(name) or {f"{name}_IMAGE", f"{name}_TAG", f"{name}_IMAGE_REF"} & RESERVED_VARS:
+            name, n = f"{base[:21]}_{n}", n + 1
+        taken.add(name)
+        return name
+
+    for ref, it in found:
+        file_var = it.get("tagVar") or ""
+        if it["var"] == "" and (main is None or main == ref or file_var not in shared):
             main = main or ref
             s.ensure_image(db, ref, "latest")
+            continue
+        if file_var in shared:
+            if any(x["ref"] == ref and x.get("fileVar") == file_var for x in out):
+                continue  # api and scheduler run the same image: one version
+            var = own_var(ref, file_var)
+            s.ensure_image(db, ref, "latest")
+            had = before.get((ref, var)) or next((x for x in current or [] if x["ref"] == ref and x.get("var")), {})
+            out.append({"ref": ref, "var": var, "defaultTag": "latest", "literal": None, "fileVar": file_var,
+                        "tagNow": had.get("tagNow", "-")})
             continue
         var = it["var"] or ""
         names = {f"{var}_IMAGE", f"{var}_TAG", f"{var}_IMAGE_REF", it.get("tagVar") or ""}
@@ -1008,8 +1053,9 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         files = playbook_files(body.files, path or "")
     if body.compose is not None:
         files = compose_files(files)
+    per_image = True if body.tagPerImage is None else body.tagPerImage
     if script is not None:  # SSH script: tracked images come from the files
-        ref, extras = derived_images(db, files, None)
+        ref, extras = derived_images(db, files, None, per_image)
         tag = "latest"
     else:
         extras = check_extra_images(db, body.extraImages, None)
@@ -1023,6 +1069,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         lock=body.lock, rollback=body.rollback, editors=editors, created_by=me.email if me else None, auto_delay=check_auto_delay(body.autoDelay),
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
         detect_changes=bool(body.detectChanges) and repo is not None and script is not None, verify=verifier.check(body.verify),
+        tag_per_image=per_image,
         up_mode=up[0], down_services=up[1], watch=check_watch(body.watch),
     )
     refs = buildrepos.refs_of(ref, extras)
@@ -1076,8 +1123,9 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         files = playbook_files(body.files, path or "", job.files if job.repo is None and job.script is None else None)
     if body.compose is not None:
         files = compose_files(files)
+    per_image = job.tag_per_image if body.tagPerImage is None else body.tagPerImage
     if script is not None:  # SSH script: tracked images come from the files
-        ref, extra_images = derived_images(db, files, job.extra_images)
+        ref, extra_images = derived_images(db, files, job.extra_images, per_image)
         tag = "latest"
     else:
         extra_images = check_extra_images(db, body.extraImages, job.extra_images)
@@ -1102,13 +1150,13 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
             env_name = new_env_set(db, name, new_vars, body.envText)
 
     new = {
-        "name": name, "playbook": (repo.name if repo else None, path, script, service_path, body.compose is not None), "files": files, "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar")} for x in extra_images], "target": (body.inventory, list(body.targets)),
+        "name": name, "playbook": (repo.name if repo else None, path, script, service_path, body.compose is not None), "files": files, "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar", "fileVar")} for x in extra_images], "target": (body.inventory, list(body.targets)),
         "image": (ref, tag), "env": env_name, "editors": editors,
         "hook": (body.hook, check_hook_rule(body.hookRule)), "delay": check_auto_delay(body.autoDelay),
         "protected": body.protected, "lock": body.lock, "rollback": body.rollback,
         "vars": (play_vars or [], secret_vars),  # secret values are compared, never logged
         "runUser": check_run_user(body.runUser),
-        "detect": bool(detect) and repo is not None and script is not None,
+        "detect": bool(detect) and repo is not None and script is not None, "perImage": per_image,
         "build": buildrepos.refit(job.build_repos, ref, extra_images) if body.buildRepos is None
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
         "sites": jobsites.active(job.sites) if body.sites is None else check_sites(db, body.sites, job.id),
@@ -1118,7 +1166,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     new["links"] = with_site_links(new["links"], new["sites"], jobsites.active(job.sites))
     old = {
         "name": job.name, "playbook": (job.repo, job.book, job.script, job.service_path, job.compose), "files": job.files,
-        "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar")} for x in job.extra_images or []], "target": (job.inventory, list(job.targets or [])),
+        "images": [{k: x.get(k) for k in ("ref", "var", "defaultTag", "literal", "tagVar", "fileVar")} for x in job.extra_images or []], "target": (job.inventory, list(job.targets or [])),
         "image": (job.image, job.default_tag), "env": job.env, "editors": job.to_dict()["editors"],
         "hook": (job.hook, job.hook_rule), "delay": job.auto_delay,
         "protected": job.protected, "lock": job.lock, "rollback": job.rollback,
@@ -1126,7 +1174,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
         "sites": jobsites.active(job.sites),
-        "detect": job.detect_changes, "verify": job.verify, "up": (job.up_mode, job.down_services), "watch": job.watch,
+        "detect": job.detect_changes, "perImage": job.tag_per_image, "verify": job.verify, "up": (job.up_mode, job.down_services), "watch": job.watch,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
     new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
@@ -1148,6 +1196,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.run_user = new["runUser"]
     job.build_repos = new["build"]
     job.detect_changes, job.verify, job.watch = new["detect"], new["verify"], new["watch"]
+    job.tag_per_image = per_image
     job.up_mode, job.down_services = new["up"]
     job.links = new["links"]
     job.sites = jobsites.merge(job.sites, new["sites"])

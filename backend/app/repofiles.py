@@ -72,7 +72,7 @@ def _access(db: Session, job: m.Job) -> dict[str, Any]:
     return executor.git_access(repo.name, repo.url, repo.branch, repo.auth, key)
 
 
-def _var_name(ref: str) -> str:
+def var_name(ref: str) -> str:
     """ghcr.io/acme/api-server → API_SERVER, as the job form names a new version variable."""
     v = re.sub(r"[^A-Z0-9]+", "_", ref.rsplit("/", 1)[-1].split(":")[0].upper()).strip("_")
     return v[:24] if re.match(r"^[A-Z]", v) else ""
@@ -93,7 +93,7 @@ def _follow_versions(files: list[dict[str, str]], job: m.Job, url: str) -> list[
                 ref = s.parse_image(it["ref"])[0]
             except Exception:  # noqa: BLE001 - not an image name Wharfline tracks
                 continue
-            var = tag_var.get(ref) or (f"{_var_name(ref)}_TAG" if it["ref"] in own and _var_name(ref) else "")
+            var = tag_var.get(ref) or (f"{var_name(ref)}_TAG" if it["ref"] in own and var_name(ref) else "")
             if var:
                 written = f"{it['ref']}:{it['literal']}" if f":{it['literal']}" in content else it["ref"]
                 content = re.sub(rf"(image:\s*[\"']?){re.escape(written)}(?=[\"'\s]|$)", rf"\g<1>{it['ref']}:${{{var}}}", content, flags=re.M)
@@ -133,7 +133,8 @@ def _needed_vars(db: Session, job: m.Job, files: list[dict], by_path: dict[str, 
     env = db.scalar(select(m.EnvSet).where(m.EnvSet.name == job.env))
     have = set(env.var_names if env else [])
     jd = job.to_dict()
-    auto = {"SERVICE_PATH", "ENV_FILE", "IMAGE", "IMAGE_TAG", "IMAGE_REF", "ROLLOUT_SERVICES", *runner.extra_image_vars(jd)}
+    auto = {"SERVICE_PATH", "ENV_FILE", "IMAGE", "IMAGE_TAG", "IMAGE_REF", "ROLLOUT_SERVICES", *runner.extra_image_vars(jd),
+            *(x["fileVar"] for x in job.extra_images or [] if x.get("fileVar"))}  # 이미지마다 버전: the run fills its image: lines
     need: list[str] = []
     for f in files:
         if bundles.is_compose_name(f["path"]) or f["path"].rsplit("/", 1)[-1].lower().startswith(("compose.", "docker-compose.")):
@@ -182,7 +183,7 @@ def apply(db: Session, job: m.Job, sync: Sync) -> None:
     save_file_version(db, job, job.files, sync.files)
     job.files = sync.files
     if not job.compose and job.script is not None:
-        ref, extras = derived_images(db, sync.files, job.extra_images)
+        ref, extras = derived_images(db, sync.files, job.extra_images, job.tag_per_image)
         job.image, job.extra_images = ref or job.image, extras
     s.log_act(db, "저장소 파일 반영", f"{job.name} · {sync.ref}@{sync.commit} · " + ", ".join(c["path"] for c in sync.changes[:5]))
     db.flush()

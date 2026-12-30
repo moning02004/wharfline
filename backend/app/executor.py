@@ -136,6 +136,8 @@ class Plan:
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
     pins: list[dict[str, Any]] = field(default_factory=list)
+    # 이미지마다 버전: the job's images whose image: lines are pointed at their own variable (bundles.per_image_files)
+    per_image: list[dict[str, Any]] = field(default_factory=list)
     deploy: Callable[[Plan, Out], Awaitable[bool]] | None = None  # not to servers (app/deployers.py): what does it instead
     track: Tracker = field(default_factory=Tracker)  # what happened to each server, to tell the kinds of failure apart
 
@@ -279,7 +281,8 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
         if composeup.uses(plan.script):
             plan.compose = job
             plan.up_mode, plan.down_services = composeup.way_of(job, job.get("runMode"), job.get("runDown"))
-        plan.files = [dict(f) for f in (row.files if row else None) or []]
+        plan.per_image = [dict(x) for x in job.get("extraImages") or [] if x.get("fileVar")]
+        plan.files = bundles.per_image_files([dict(f) for f in (row.files if row else None) or []], plan.per_image)
         fresh = bool(row and row.compose and row.repo)  # its compose file is read again when it runs (refresh_compose)
         if bad := composeup.problem(plan.script, plan.up_mode, plan.down_services, None if fresh else service_names(plan.files)):
             raise PlanError(bad)
@@ -1397,7 +1400,8 @@ async def refresh_compose(plan: Plan, out: Out) -> bool:
             out.line("r", f"✘ {repo['url']}의 {path}를 받지 못했어요. {e}")
             return False
         base = path.rsplit("/", 1)[-1]
-        plan.files = [{"path": base if bundles.is_compose_name(base) else COMPOSE_FILE, "content": content}]
+        plan.files = bundles.per_image_files([{"path": base if bundles.is_compose_name(base) else COMPOSE_FILE, "content": content}],
+                                             plan.per_image)
         bad = bundles.image_line_problem(plan.files) or (
             composeup.problem(plan.compose["script"], plan.up_mode, plan.down_services, service_names(plan.files)) if plan.compose else "")
         if bad:

@@ -273,6 +273,8 @@ export interface Job {
   repoSource?: { url: string; branch: string; path: string } | null;
   /** Repo files that changed wait for someone to look at them before they deploy. */
   detectChanges?: boolean;
+  /** One tag variable read by different images: each image gets its own version (on for jobs made since). */
+  tagPerImage?: boolean;
   /** 빌드 완료 대기 시간 in seconds; null: the server's default (Session.autoDelayDefault). */
   autoDelay?: number | null;
   /** Services of the job's compose / Kubernetes files that run each image, by "<ref>|<variable>" ("" for the main one). */
@@ -511,6 +513,8 @@ export interface ExtraImage {
   literal?: string | null;
   /** The variable the file reads for the tag when it isn't <var>_TAG (e.g. APP_VERSION). */
   tagVar?: string;
+  /** 이미지마다 버전: the variable the file reads, shared with other images; this image's version is <var>_TAG. */
+  fileVar?: string;
 }
 
 export interface BundleFile {

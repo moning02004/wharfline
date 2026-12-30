@@ -485,7 +485,7 @@ function ConfirmRun({
                 return (
                   <VersionRow
                     key={k}
-                    {...rowName(job, x.ref, x.var, fallback, x.tagVar)}
+                    {...rowName(job, x.ref, x.var, fallback, x.tagVar, x.fileVar)}
                     build={build?.active ? build : undefined}
                     now={now}
                     badge={badge(extraTags[x.var], now, x.latestTag)}
@@ -745,9 +745,11 @@ function imageName(ref: string) {
 }
 
 /** How a version row is named: the services that run the image, else the variable or the image's short name. */
-function rowName(job: Job, ref: string, v: string, fallback: string, tagVar?: string): { name: string; about: string } {
+function rowName(job: Job, ref: string, v: string, fallback: string, tagVar?: string, fileVar?: string): { name: string; about: string } {
   const services = job.imageServices?.[`${ref}|${v}`] ?? [];
-  const variable = `$${tagVar || (v ? `${v}_TAG` : "IMAGE_TAG")}`;
+  const variable = fileVar
+    ? `$${fileVar} (이미지마다 따로)`
+    : `$${tagVar || (v ? `${v}_TAG` : "IMAGE_TAG")}`;
   return {
     name: services.length ? services.join(", ") : fallback,
     about: [`이미지 ${ref}`, `버전 변수 ${variable}`, ...(services.length ? [`서비스 ${services.join(", ")}`] : [])].join("\n"),

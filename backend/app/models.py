@@ -389,6 +389,10 @@ class Job(Base):
     links: Mapped[list[dict[str, str]] | None] = mapped_column(JSONB)  # web links of the deployed service: [{name, url}]
     # Files from a repo (app/repofiles.py): when they changed there, a deploy waits for someone to look at them.
     detect_changes: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # One tag variable read by different images (`api:${TAG}`, `web:${TAG}`): each image gets its own version
+    # (deploy.derived_images gives it a variable of its own; executor.per_image_files points its image: line at it).
+    # Off: one version for all of them, as jobs made before this was kept.
+    tag_per_image: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("false"))
     # Seconds an auto-deploy waits after a push or a finished build for more of the same release; None: the server's
     # default (runner.AUTO_DELAY, WHARFLINE_AUTO_DELAY).
     auto_delay: Mapped[int | None] = mapped_column(Integer)
@@ -444,6 +448,7 @@ class Job(Base):
                 "repoSource": {"url": r.url, "branch": r.branch, "path": self.book}
                 if self.script is not None and not self.compose and self.repo and self.book and r else None,
                 "detectChanges": self.detect_changes,
+                "tagPerImage": self.tag_per_image,
                 "autoDelay": self.auto_delay,
                 "sites": [{"domain": x["domain"], "target": x["target"]} for x in self.sites or [] if not x.get("gone")],
                 "editors": {"groups": list((self.editors or {}).get("groups", [])),
