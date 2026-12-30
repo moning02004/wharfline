@@ -240,11 +240,39 @@ class RunInfo:
     sha: str | None = None
     url: str | None = None
     step: str | None = None
+    attempt: int | None = None  # GitHub's run_attempt
+
+
+def _attempt(provider: str, raw: dict) -> int | None:
+    """GitHub's run_attempt. Only GitHub's is trusted: it counts up on every Re-run, so an event of an earlier
+    attempt, or a "running" one of an attempt that already ended, is known to be late. Others re-run without it."""
+    if provider != "github":
+        return None
+    try:
+        return int(raw["run_attempt"]) if raw.get("run_attempt") is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _late(b: m.Build, attempt: int | None, status: str) -> bool:
+    """An event that arrived after a newer one: GitHub doesn't deliver webhooks in order, and taking it would turn a
+    cancelled or finished build back into 빌드 중 with nothing left to end it."""
+    if attempt is None:
+        return False
+    now = b.attempt if b.attempt is not None else (1 if b.status not in ("queued", "in_progress") else None)
+    if now is None:
+        return False
+    return attempt < now or (attempt == now and not b.active and status in ("queued", "in_progress"))
 
 
 def apply_run(db: Session, info: RunInfo) -> m.Build:
-    """Store a run's new state and log when it starts or ends."""
+    """Store a run's new state and log when it starts or ends. A late event (see _late) changes nothing."""
     b = _upsert_build(db, info.provider, info.repo, info.run_id, info.host)
+    if _late(b, info.attempt, info.status):
+        b.finished_now = False
+        return b
+    if info.attempt is not None:
+        b.attempt = max(info.attempt, b.attempt or 0)
     was_active = b.active
     if b.status == "success" and info.status in ("queued", "in_progress"):
         b.tag, b.pushed = None, []  # a rerun after a success starts over; after a failure it still has to deploy what was pushed
@@ -284,9 +312,14 @@ def _warn_other_host(db: Session, b: m.Build) -> None:
             s.log_act(db, "빌드 레포 주소 확인", f"{job.name} · {b.repo} 빌드가 {b.host}에서 왔는데 작업에는 {', '.join(sorted(hosts))}(으)로 적혀 있어요", "warn")
 
 
-def _set_step(db: Session, provider: str, repo: str, run_id: int, host: str, step: str | None, url: str | None = None) -> m.Build:
-    """A job inside the run started: remember its name as the current step."""
+def _set_step(db: Session, provider: str, repo: str, run_id: int, host: str, step: str | None, url: str | None = None,
+              attempt: int | None = None) -> m.Build:
+    """A job inside the run started: remember its name as the current step. A late one (see _late) changes nothing."""
     b = _upsert_build(db, provider, repo, run_id, host)
+    if _late(b, attempt, "in_progress"):
+        return b
+    if attempt is not None:
+        b.attempt = max(attempt, b.attempt or 0)
     if step:
         b.step = step[:255]
     # A running job means the run is building, even if the run's own "in progress" event hasn't come yet.
@@ -306,7 +339,7 @@ def handle_workflow_run(db: Session, payload: dict, provider: str = "gitea") -> 
         provider=provider, repo=repo, run_id=int(run["id"]), status=_status(run), host=_host(payload, run.get("html_url")), run_number=run.get("run_number"),
         workflow=str(run.get("name") or (payload.get("workflow") or {}).get("name") or ""),
         title=str(run.get("display_title") or (run.get("head_commit") or {}).get("message") or ""),
-        branch=run.get("head_branch"), sha=run.get("head_sha"), url=run.get("html_url"),
+        branch=run.get("head_branch"), sha=run.get("head_sha"), url=run.get("html_url"), attempt=_attempt(provider, run),
     ))
 
 
@@ -318,7 +351,8 @@ def handle_workflow_job(db: Session, payload: dict, provider: str = "gitea") -> 
     if _status(job) != "in_progress":
         return _stored_build(db, provider, repo, int(job["run_id"]), host)
     steps = [x for x in job.get("steps") or [] if str(x.get("status")).lower() in ("in_progress", "running")]
-    return _set_step(db, provider, repo, int(job["run_id"]), host, str(steps[0].get("name") if steps else job.get("name") or "") or None, job.get("html_url"))
+    return _set_step(db, provider, repo, int(job["run_id"]), host, str(steps[0].get("name") if steps else job.get("name") or "") or None, job.get("html_url"),
+                     _attempt(provider, job))
 
 
 def handle_gitlab_pipeline(db: Session, payload: dict) -> tuple[m.Build | None, list[tuple[m.Image, str]]]:

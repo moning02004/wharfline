@@ -83,6 +83,87 @@ def test_failed_build(client, login, secret, hook_job):
     assert b["status"] == "failure" and not b["active"]
 
 
+def _stored(run_id: int):
+    from sqlalchemy import select
+
+    from app import models as m
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        b = db.scalar(select(m.Build).where(m.Build.repo == REPO, m.Build.run_id == run_id))
+        return b.status, b.attempt
+
+
+def gh_run(run_id: int, status: str, conclusion: str | None = None, attempt: int = 1) -> dict:
+    p = run_payload(run_id, status, conclusion)
+    p["workflow_run"]["run_attempt"] = attempt
+    return p
+
+
+def gh_job(run_id: int, status: str, attempt: int = 1) -> dict:
+    return {"repository": {"full_name": REPO}, "workflow_job": {"run_id": run_id, "run_attempt": attempt, "name": "build", "status": status,
+                                                              "steps": [{"name": "Build and push", "status": "in_progress"}]}}
+
+
+def test_a_github_event_that_arrives_late_does_not_bring_a_cancelled_build_back(client, login, secret, hook_job):
+    # GitHub doesn't deliver webhooks in order: after a cancel, a job's "in progress" or the run's "queued" may come last.
+    send_hook(client, secret, "workflow_run", gh_run(7001, "in_progress"), "github")
+    send_hook(client, secret, "workflow_run", gh_run(7001, "completed", "cancelled"), "github")
+    send_hook(client, secret, "workflow_job", gh_job(7001, "in_progress"), "github")
+    send_hook(client, secret, "workflow_run", gh_run(7001, "queued"), "github")
+    assert _stored(7001) == ("cancelled", 1)
+    assert not (_build(client, hook_job["id"]) or {}).get("active")
+
+    # Re-run: attempt 2 runs and ends; a late event of attempt 1 changes nothing
+    send_hook(client, secret, "workflow_job", gh_job(7001, "in_progress", attempt=2), "github")
+    assert _stored(7001) == ("in_progress", 2)
+    send_hook(client, secret, "workflow_run", gh_run(7001, "completed", "cancelled", attempt=1), "github")
+    assert _stored(7001) == ("in_progress", 2)
+    send_hook(client, secret, "workflow_run", gh_run(7001, "completed", "failure", attempt=2), "github")
+    assert _stored(7001) == ("failure", 2)
+
+
+def test_a_github_build_from_before_attempts_were_kept_can_still_be_re_run(client, login, secret, hook_job):
+    send_hook(client, secret, "workflow_run", run_payload(7002, "completed", "failure"), "github")  # no run_attempt
+    assert _stored(7002) == ("failure", None)
+    send_hook(client, secret, "workflow_job", gh_job(7002, "in_progress", attempt=1), "github")
+    assert _stored(7002) == ("failure", None)  # attempt 1 already ended
+    send_hook(client, secret, "workflow_run", gh_run(7002, "in_progress", attempt=2), "github")
+    assert _stored(7002) == ("in_progress", 2)
+    send_hook(client, secret, "workflow_run", gh_run(7002, "completed", "cancelled", attempt=2), "github")  # leave nothing running
+    assert _stored(7002) == ("cancelled", 2)
+
+
+def test_a_build_left_running_can_be_ended_by_hand(client, login, secret, hook_job):
+    import time
+
+    from sqlalchemy import update
+
+    from app import models as m
+    from app.db import SessionLocal
+
+    send_hook(client, secret, "workflow_run", run_payload(7101, "in_progress"))
+    pkg = {"action": "created", "package": {"type": "container", "name": "hook-demo", "version": "v7.1.0", "owner": {"login": "acme"}}}
+    send_hook(client, secret, "package", pkg)
+    with SessionLocal() as db:  # its end never came: last heard of two days ago, older than every other build
+        db.execute(update(m.Build).where(m.Build.run_id == 7101).values(updated_at=time.time() - 2 * 86400))
+        db.commit()
+    listed = client.get("/api/builds").json()
+    mine = next(b for b in listed if b["runId"] == 7101)  # still listed, with the running ones first
+    assert mine["active"] and all(b["active"] for b in listed[: listed.index(mine) + 1])
+
+    bid = mine["id"]
+    assert client.post(f"/api/builds/{bid}/end", json={"status": "success"}).status_code == 422  # only 취소 or 실패
+    r = client.post(f"/api/builds/{bid}/end", json={"status": "cancelled"})
+    assert r.status_code == 200 and r.json()["status"] == "cancelled" and not r.json()["active"]
+    assert _stored(7101)[0] == "cancelled"
+    assert client.post(f"/api/builds/{bid}/end", json={"status": "failure"}).status_code == 409  # already ended
+    act = client.get("/api/activity").json()
+    rows = act if isinstance(act, list) else act.get("items", [])
+    assert any("빌드 상태 변경" in str(x) and "올린 이미지 1개는 배포하지 않았어요" in str(x) for x in rows)
+    assert client.post("/api/builds/999999/end", json={"status": "cancelled"}).status_code == 404
+
+
 def test_overlapping_builds_show_the_newest_running_one(client, login, secret, hook_job):
     # #41 starts, then #42; #41 finishing first must not make the job look built while #42 still runs.
     send_hook(client, secret, "workflow_run", run_payload(6001, "in_progress"))

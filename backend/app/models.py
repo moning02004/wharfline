@@ -683,6 +683,8 @@ class Build(Base):
     repo: Mapped[str] = mapped_column(String(255), index=True)  # owner/name, lower case
     run_id: Mapped[int] = mapped_column(BigInteger)
     run_number: Mapped[int | None] = mapped_column(Integer)
+    # GitHub's run_attempt (a Re-run keeps the run id and counts up). None: the host doesn't say (Gitea, GitLab).
+    attempt: Mapped[int | None] = mapped_column(Integer)
     workflow: Mapped[str] = mapped_column(String(255), default="")
     title: Mapped[str] = mapped_column(String(512), default="")
     status: Mapped[str] = mapped_column(String(16))  # queued | in_progress | success | failure | cancelled | skipped

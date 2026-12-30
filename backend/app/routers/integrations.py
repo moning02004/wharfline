@@ -276,11 +276,39 @@ def list_seen_repos(db: Session = Depends(get_db)):
 
 @router.get("/builds")
 def list_builds(db: Session = Depends(get_db), scope: set[str] | None = Depends(build_scope)):
-    """Builds the viewer's groups allow (all for Owners and groups with every build)."""
-    q = select(m.Build).order_by(m.Build.updated_at.desc()).limit(30)
+    """Builds the viewer's groups allow (all for Owners and groups with every build): every one still running, however
+    long ago it was last heard of (so one left 빌드 중 can be ended by hand), then the most recent."""
+    q = select(m.Build)
     if scope is not None:
         q = q.where(m.Build.repo.in_(scope))
-    return [b.to_dict() for b in db.scalars(q)]
+    running = list(db.scalars(q.where(m.Build.status.in_(("queued", "in_progress"))).order_by(m.Build.updated_at.desc()).limit(50)))
+    recent = [b for b in db.scalars(q.order_by(m.Build.updated_at.desc()).limit(30)) if not b.active]
+    return [b.to_dict() for b in running + recent]
+
+
+class BuildEndIn(BaseModel):
+    status: Literal["cancelled", "failure"]
+
+
+BUILD_END_LABEL = {"cancelled": "취소", "failure": "실패"}
+
+
+@router.post("/builds/{build_id}/end", dependencies=[Depends(require("resources"))])
+def end_build(build_id: int, body: BuildEndIn, db: Session = Depends(get_db), scope: set[str] | None = Depends(build_scope)):
+    """End by hand a build left 빌드 중 (its end never came, or came out of order). Nothing deploys: images it pushed
+    stay held, as after any build that didn't succeed, and a Re-run that succeeds deploys them."""
+    b = db.get(m.Build, build_id)
+    if not b or (scope is not None and b.repo not in scope):
+        raise HTTPException(404, "빌드를 찾지 못했어요.")
+    if not b.active:
+        raise HTTPException(409, "이미 끝난 빌드예요.")
+    before = "대기" if b.status == "queued" else "빌드 중"
+    b.status, b.step, b.updated_at = body.status, None, time.time()
+    held = sum(1 for x in b.pushed or [] if x.get("held"))
+    s.log_act(db, "빌드 상태 변경", f"{b.repo} #{b.run_number or b.run_id} · {before} → {BUILD_END_LABEL[body.status]} (직접 바꿈)"
+              + (f" · 올린 이미지 {held}개는 배포하지 않았어요" if held else ""), "warn")
+    db.commit()
+    return b.to_dict()
 
 
 # ---------- test event (no real Git host needed) ----------

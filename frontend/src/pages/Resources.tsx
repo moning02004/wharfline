@@ -14,6 +14,7 @@ import { Banner, Button, Card, CardHeader, cx, Chip, Dot, ErrorText, Field, Inpu
 import { MoreMenu, type MenuItem } from "../components/Menu";
 import { PROVIDER_NAME } from "../components/BuildBadge";
 import { claudeSetupPrompt } from "../lib/claudeSetup";
+import { since, stamp } from "../lib/time";
 
 const Mono = ({ children }: { children: React.ReactNode }) => <span className="font-mono">{children}</span>;
 
@@ -418,6 +419,10 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
   const { withSudo, openModal, refresh, toast, can } = useApp();
   const [poll, setPoll] = useState(0);
   const builds = useApi<Build[]>("/builds", poll).data ?? [];
+  // Running ones first (the server sends them all, however old), then the most recent finished, up to 5 rows.
+  const running = builds.filter((b) => b.active);
+  const shown = [...running, ...builds.filter((b) => !b.active).slice(0, Math.max(0, 5 - running.length))];
+  const endBuild = (b: Build) => openModal((c) => <EndBuildModal build={b} onClose={c} />);
   useEffect(() => {
     setPoll(builds.some((b) => b.active) ? 3000 : 0);
   }, [builds]);
@@ -462,7 +467,7 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
           <div>
             <div className="text-[12.5px] font-medium mb-1.5">최근 빌드</div>
             <div className="rounded-md border border-line overflow-hidden">
-              {builds.slice(0, 5).map((b) => (
+              {shown.map((b) => (
                 <div key={b.id} className="flex items-center gap-2.5 px-3 py-2 border-b border-line last:border-b-0 text-[12.5px] min-w-0">
                   <StatusPillForBuild b={b} />
                   <span className="text-faint text-[11.5px]">{PROVIDER_NAME[b.provider]}</span>
@@ -470,6 +475,14 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
                   <span className="text-muted">#{b.runNumber ?? b.runId}</span>
                   {b.tag && <Chip mono>{b.tag}</Chip>}
                   <span className="ml-auto text-faint truncate">{b.active ? b.step ?? "대기" : b.title}</span>
+                  {b.active && (
+                    <span className="text-faint text-[11.5px] whitespace-nowrap" title={`마지막 소식 ${stamp(b.updatedAt)}`}>
+                      {since(b.updatedAt)}
+                    </span>
+                  )}
+                  {b.active && can("resources") && (
+                    <MoreMenu label={`#${b.runNumber ?? b.runId} 빌드 메뉴`} items={[{ label: "상태 바꾸기", icon: "edit", onClick: () => endBuild(b) }]} />
+                  )}
                 </div>
               ))}
               {!builds.length && <div className="px-3 py-4 text-center text-muted text-[12.5px]">아직 받은 빌드가 없어요.</div>}
@@ -518,6 +531,62 @@ function StatusPillForBuild({ b }: { b: Build }) {
   if (b.status === "success") return <Dot tone="ok">성공</Dot>;
   if (b.status === "failure") return <Dot tone="bad">실패</Dot>;
   return <Dot>{b.status === "cancelled" ? "취소" : "건너뜀"}</Dot>;
+}
+
+/** A build left 빌드 중 (its end never came, or came out of order) is ended by hand: 취소 or 실패. Nothing deploys. */
+function EndBuildModal({ build: b, onClose }: { build: Build; onClose: () => void }) {
+  const { runAction, refresh } = useApp();
+  const [status, setStatus] = useState<"cancelled" | "failure">("cancelled");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    const ok = await runAction(() => api.post(`/builds/${b.id}/end`, { status }), `#${b.runNumber ?? b.runId} 빌드를 ${status === "cancelled" ? "취소" : "실패"}로 바꿨어요`);
+    setBusy(false);
+    if (ok) {
+      refresh();
+      onClose();
+    }
+  };
+  return (
+    <>
+      <ModalHead title="빌드 상태 바꾸기" sub={`${b.repo} #${b.runNumber ?? b.runId}${b.workflow ? ` · ${b.workflow}` : ""}`} onClose={onClose} />
+      <ModalBody>
+        <KV
+          items={[
+            ["지금", b.status === "queued" ? "대기" : "빌드 중"],
+            ["마지막 소식", `${since(b.updatedAt)} · ${stamp(b.updatedAt)}`],
+          ]}
+        />
+        <Field label="바꿀 상태">
+          <Seg<"cancelled" | "failure">
+            options={[
+              { value: "cancelled", label: "취소" },
+              { value: "failure", label: "실패" },
+            ]}
+            value={status}
+            onChange={setStatus}
+          />
+        </Field>
+        <Banner icon="info">
+          Git 호스트에서 이미 끝났는데 끝났다는 소식이 오지 않아 '빌드 중'으로 남은 빌드를 정리해요. 이 빌드로는 배포하지 않아요. 이 빌드가 올린 이미지도 배포하지 않고, 같은 실행을 다시 돌려(Re-run) 성공하면 그때 배포돼요.
+          {b.url && (
+            <>
+              {" "}
+              <a href={b.url} target="_blank" rel="noreferrer" className="underline">
+                Git 호스트에서 보기
+              </a>
+            </>
+          )}
+        </Banner>
+      </ModalBody>
+      <ModalFoot>
+        <Button onClick={onClose}>닫기</Button>
+        <Button variant="primary" disabled={busy} onClick={save}>
+          바꾸기
+        </Button>
+      </ModalFoot>
+    </>
+  );
 }
 
 function SecretModal({ secret, onClose }: { secret: string; onClose: () => void }) {
