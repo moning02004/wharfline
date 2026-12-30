@@ -358,23 +358,23 @@ def tag_info(img: dict, tag: str) -> dict:
     return t
 
 
-def last_ok_tags(db: Session, names: list[str]) -> dict[str, str]:
-    """For each job name: the tag of its last successful run with a tag other than the job's tag now. One query for
-    a whole list (prev_tag asks per job)."""
-    if not names:
+def last_ok_tags(db: Session, ids: list[str]) -> dict[str, str]:
+    """For each job id: the tag of its last successful run with a tag other than the job's tag now. One query for
+    a whole list (prev_tag asks per job). By id, not name: a renamed job keeps its runs."""
+    if not ids:
         return {}
-    q = (select(m.Run.job, m.Run.tag).join(m.Job, m.Job.name == m.Run.job)
-         .where(m.Run.job.in_(names), m.Run.status == "ok", m.Run.tag != m.Job.tag_now)
-         .order_by(m.Run.job, m.Run.no.desc()).distinct(m.Run.job))
-    return {name: tag for name, tag in db.execute(q)}
+    q = (select(m.Run.job_id, m.Run.tag).join(m.Job, m.Job.id == m.Run.job_id)
+         .where(m.Run.job_id.in_(ids), m.Run.status == "ok", m.Run.tag != m.Job.tag_now)
+         .order_by(m.Run.job_id, m.Run.no.desc()).distinct(m.Run.job_id))
+    return {jid: tag for jid, tag in db.execute(q)}
 
 
-def last_run_nos(db: Session, names: list[str]) -> dict[str, int]:
-    """For each job name: the number of its newest run, whatever its status. One query for a whole list."""
-    if not names:
+def last_run_nos(db: Session, ids: list[str]) -> dict[str, int]:
+    """For each job id: the number of its newest run, whatever its status. One query for a whole list."""
+    if not ids:
         return {}
-    q = select(m.Run.job, m.Run.no).where(m.Run.job.in_(names)).order_by(m.Run.job, m.Run.no.desc()).distinct(m.Run.job)
-    return {name: no for name, no in db.execute(q)}
+    q = select(m.Run.job_id, m.Run.no).where(m.Run.job_id.in_(ids)).order_by(m.Run.job_id, m.Run.no.desc()).distinct(m.Run.job_id)
+    return {jid: no for jid, no in db.execute(q)}
 
 
 _ASK = object()
@@ -388,7 +388,7 @@ def prev_tag(db: Session, job: dict, img: dict, last_ok: Any = _ASK) -> str | No
     if last_ok is _ASK:
         r = db.scalar(
             select(m.Run.tag)
-            .where(m.Run.job == job["name"], m.Run.status == "ok", m.Run.tag != job["tagNow"])
+            .where(m.Run.job_id == job["id"], m.Run.status == "ok", m.Run.tag != job["tagNow"])
             .order_by(m.Run.no.desc())
             .limit(1)
         )

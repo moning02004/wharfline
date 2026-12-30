@@ -96,3 +96,23 @@ def test_menu_counts_match_the_lists(client, login):
     assert counts["jobs"] == len(client.get("/api/jobs").json())
     assert counts["inventory"] == sum(len(i["hosts"]) for i in client.get("/api/inventory").json())
     assert counts["keys"] == len(client.get("/api/keys").json())
+
+
+def test_a_renamed_job_keeps_its_previous_version_and_latest_run(client, login):
+    """Runs remember the job's name when they ran; the list finds them by the job's id, so a rename loses nothing."""
+    login(OWNER)
+    with SessionLocal() as db:
+        job = db.scalar(select(m.Job).where(m.Job.image.is_not(None), m.Job.tag_now.is_not(None)).order_by(m.Job.id).limit(1))
+        before = next(j for j in client.get("/api/jobs").json() if j["id"] == job.id)
+        no = db.scalar(select(m.Run.no).order_by(m.Run.no.desc()).limit(1)) + 1
+        db.add(m.Run(no=no, job="이전 이름", job_id=job.id, target="-", tag="v0.0.1-old", status="ok", by="정훈", trigger="수동 실행",
+                     time="어제", duration="1s", steps=[]))
+        db.commit()
+        jid = job.id
+    try:
+        after = next(j for j in client.get("/api/jobs").json() if j["id"] == jid)
+        assert after["prevTag"] == "v0.0.1-old" and after["last"]["no"] == no, before["prevTag"]
+    finally:
+        with SessionLocal() as db:
+            db.execute(m.Run.__table__.delete().where(m.Run.no == no))
+            db.commit()

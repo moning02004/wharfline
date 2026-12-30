@@ -924,6 +924,10 @@ function ArtifactsModal({ no, items, onClose }: { no: number; items: Artifact[];
   );
 }
 
+/** A docker layer's line ("[prod3]  3f2a1b0c9d8e Extracting 30B"): one layer's lines in a row show as one line that
+ * changes, the way docker shows them in a terminal. Older logs hold tens of thousands of them. */
+const LAYER_LINE = /^\s*(\[[^\]]+\]\s+)?([0-9a-f]{12}) /;
+
 function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
   const { toast, refresh, can, openModal } = useApp();
   const { runById } = useRun();
@@ -939,6 +943,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
     let es: EventSource | null = null;
     let alive = true;
     let again: ReturnType<typeof setTimeout> | undefined;
+    let flushAt: ReturnType<typeof setTimeout> | undefined;
     api
       .get<RunDetail>(`/runs/${no}`)
       .then((r) => {
@@ -952,13 +957,23 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
         if (r.live) {
           t0.current = Date.now();
           es = new EventSource(`/api/runs/${no}/stream?since=${r.events.length}`);
+          // Lines come in bursts; draw them a few times a second, not once each.
+          let batch: RunEvent[] = [];
+          const flush = () => {
+            flushAt = undefined;
+            const add = batch;
+            batch = [];
+            setEvents((prev) => prev.concat(add));
+          };
           es.onmessage = (m) => {
             const ev = JSON.parse(m.data) as RunEvent;
-            setEvents((prev) => [...prev, ev]);
+            batch.push(ev);
             if (ev.t === "done") {
               es?.close();
+              clearTimeout(flushAt);
+              flush();
               refresh();
-            }
+            } else if (flushAt === undefined) flushAt = setTimeout(flush, 150);
           };
           es.onerror = () => es?.close();
         }
@@ -968,6 +983,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
       alive = false;
       es?.close();
       clearTimeout(again);
+      clearTimeout(flushAt);
     };
   }, [no, toast, refresh, reload]);
 
@@ -975,9 +991,23 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
     const steps: { state: StepState; d?: string }[] = (run?.steps ?? []).map(() => ({ state: "" }));
     const lines: { c: string; text: string; ts: string }[] = [];
     let done: { status: Status; duration: string } | null = null;
+    let layers = new Map<string, number>(); // layer → its line, while layer lines keep coming
     for (const ev of events) {
       if (ev.t === "step" && steps[ev.i]) steps[ev.i] = { state: ev.state, d: ev.d };
-      else if (ev.t === "line") lines.push(ev);
+      else if (ev.t === "line") {
+        const m = LAYER_LINE.exec(ev.text);
+        if (!m) {
+          if (layers.size) layers = new Map();
+          lines.push(ev);
+          continue;
+        }
+        const key = `${m[1] ?? ""}${m[2]}`;
+        const at = layers.get(key);
+        if (at === undefined) {
+          layers.set(key, lines.length);
+          lines.push(ev);
+        } else lines[at] = ev;
+      }
       else if (ev.t === "cancel") steps.forEach((s) => s.state === "run" && (s.state = "bad"));
       else if (ev.t === "done") done = { status: ev.status, duration: ev.duration };
     }
@@ -1165,7 +1195,7 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
             <div className="text-[#fca5a5]">✗ {run.decidedByName ?? "관리자"}님이 실행을 거절했어요. 서버에는 아무것도 바뀌지 않았어요.</div>
           )}
           {lines.map((l, i) => (
-            <div key={i} className="whitespace-pre-wrap break-all animate-fade">
+            <div key={i} className="whitespace-pre-wrap break-all">
               <span className="text-log-dim mr-3 select-none">{l.ts}</span>
               <span className={LINE_COLORS[l.c] ?? ""}>{l.text}</span>
             </div>

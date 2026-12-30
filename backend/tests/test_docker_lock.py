@@ -144,3 +144,20 @@ def test_a_pull_that_keeps_losing_layers_fails_after_three_tries(tmp_path, monke
 def test_a_pull_that_fails_otherwise_is_not_tried_again(tmp_path, monkeypatch):
     r = _pull(tmp_path, monkeypatch, lost=0, docker='#!/bin/sh\necho "pull access denied, repository does not exist"\nexit 1\n')
     assert r.returncode == 1 and "다시 받을게요" not in r.stdout and "after" not in r.stdout
+
+
+def test_a_layers_progress_is_logged_once_every_few_seconds(monkeypatch):
+    """docker pull without a terminal prints every bit of progress; the log keeps a little of it and every other line."""
+    got: list[str] = []
+    monkeypatch.setattr(executor.Out, "__init__", lambda self, plan: None)
+    out = executor.Out(None)
+    out.plan, out._progress = type("P", (), {"no": 1, "secrets": []})(), {}
+    out.runner = type("R", (), {"_emit": staticmethod(lambda no, ev: got.append(ev["text"]))})
+    clock = iter([100.0, 101.0, 102.0, 106.0, 106.5])
+    monkeypatch.setattr(executor.time, "time", lambda: next(clock))
+    for text in ["  [prod3]  73eca59bd887 Extracting 30B"] * 3 + ["  [prod3]  73eca59bd887 Extracting 31B", "  [prod3]  aaaaaaaaaaaa Downloading 1MB"]:
+        out.line("out", text)
+    for text in ["  [prod3]  73eca59bd887 Pull complete", "  [prod3] failed to extract layer"]:
+        out.line("err", text)
+    assert got == ["  [prod3]  73eca59bd887 Extracting 30B", "  [prod3]  73eca59bd887 Extracting 31B", "  [prod3]  aaaaaaaaaaaa Downloading 1MB",
+                   "  [prod3]  73eca59bd887 Pull complete", "  [prod3] failed to extract layer"]

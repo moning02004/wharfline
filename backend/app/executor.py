@@ -686,6 +686,13 @@ def docker_retry() -> str:
 
 # ---------- the run ----------
 
+# docker pull without a terminal prints a line for every bit of progress of every layer ("3f2a… Extracting 30B"), tens of
+# thousands for a big image: the log grew to megabytes and the browser stalled drawing it. A layer's progress is kept
+# once every PROGRESS_EVERY seconds; its other lines (Pull complete, Already exists) all stay.
+LAYER_PROGRESS = re.compile(r"^\s*(\[[^\]]+\]\s+)?([0-9a-f]{12}) (Downloading|Extracting|Waiting|Verifying Checksum)\b")
+PROGRESS_EVERY = 5.0
+
+
 class Out:
     """Emits events for one run, with secrets masked."""
 
@@ -695,8 +702,15 @@ class Out:
         self.plan, self.runner = plan, runner
         self.cur, self.next, self.t0 = -1, 0, time.time()
         self.failed = False
+        self._progress: dict[tuple, float] = {}
 
     def line(self, cls: str, text: str) -> None:
+        hit = LAYER_PROGRESS.match(text)
+        if hit:
+            key, now = (hit.group(1), hit.group(2)), time.time()
+            if now - self._progress.get(key, 0.0) < PROGRESS_EVERY:
+                return
+            self._progress[key] = now
         self.runner._emit(self.plan.no, {"t": "line", "c": cls, "text": mask(text, self.plan.secrets), "ts": s.now_hms()})
 
     def start(self, name: str) -> int:

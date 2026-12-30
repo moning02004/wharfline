@@ -53,13 +53,19 @@ class ViewRows:
         refs = {j.image for j in jobs if j.image} | {x["ref"] for j in jobs for x in j.extra_images or []}
         invs = db.scalars(select(m.Inventory).where(m.Inventory.name.in_(inv_names)).options(selectinload(m.Inventory.hosts))) if inv_names else []
         self.inventories = {i.name: i.to_dict() for i in invs}
-        imgs = db.scalars(select(m.Image).where(m.Image.ref.in_(refs)).options(selectinload(m.Image.tags))) if refs else []
-        self.images = {i.ref: i for i in imgs}
+        # Tags as plain rows: CI leaves thousands, and making each an ORM object took most of a list's time.
+        self.images = {ref: {"ref": ref, "registry": reg, "tags": []}
+                       for ref, reg in db.execute(select(m.Image.ref, m.Image.registry_id).where(m.Image.ref.in_(refs)))} if refs else {}
+        if refs:
+            q = (select(m.ImageTag.image_ref, m.ImageTag.name, m.ImageTag.digest, m.ImageTag.pushed)
+                 .where(m.ImageTag.image_ref.in_(refs)).order_by(m.ImageTag.pushed_at.desc()))
+            for ref, name, digest, pushed in db.execute(q):
+                self.images[ref]["tags"].append({"name": name, "digest": digest, "pushed": pushed})
         self.names = member_names(db) if names is None else names
         ids = [j.id for j in jobs]
         self.secret_names = {x.job_id: list(x.var_names) for x in db.scalars(select(m.JobSecretVars).where(m.JobSecretVars.job_id.in_(ids)))} if ids else {}
-        self.last_ok = s.last_ok_tags(db, [j.name for j in jobs if j.image])
-        self.last_runs = s.last_run_nos(db, [j.name for j in jobs])  # the list's 최근 실행 log and 승인 buttons
+        self.last_ok = s.last_ok_tags(db, [j.id for j in jobs if j.image])
+        self.last_runs = s.last_run_nos(db, [j.id for j in jobs])  # the list's 최근 실행 log and 승인 buttons
         self.builds: dict = {}  # githooks.current_repo_build answers, by build repo
         self._runs: dict = {}  # deploystatus.with_deploy_stage's runs, by (build, job)
 
@@ -67,8 +73,19 @@ class ViewRows:
         return deploystatus.with_deploy_stage(db, job, build, tag_now, self._runs)
 
     def image(self, ref: str | None) -> dict:
-        img = self.images.get(ref) if ref else None
-        return img.to_dict() if img else {"ref": ref, "tags": [], "registry": None}
+        return (self.images.get(ref) if ref else None) or {"ref": ref, "tags": [], "registry": None}
+
+
+# A job in a list carries its images' newest tags only (plus the ones it runs or would go back to): CI pushes a tag for
+# every build and Wharfline keeps them all, so the full lists grew the job list to megabytes. The deploy dialog lets
+# you type any other tag.
+LIST_TAGS = 30
+
+
+def few_tags(tags: list, keep: set) -> list:
+    """The newest LIST_TAGS of `tags` (dicts with "name", or names), and any of `keep` further down."""
+    name = (lambda t: t["name"]) if tags and isinstance(tags[0], dict) else (lambda t: t)
+    return tags[:LIST_TAGS] + [t for t in tags[LIST_TAGS:] if name(t) in keep]
 
 
 def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | None, rows: ViewRows | None = None) -> dict:
@@ -79,13 +96,14 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
     img = rows.image(j["image"])
     has_image = bool(j["image"])
     to = deployers.of(j)
+    prev = s.prev_tag(db, j, img, rows.last_ok.get(job.id))
     return {
         **j,
-        "last": {**j["last"], "no": rows.last_runs.get(job.name)},
+        "last": {**j["last"], "no": rows.last_runs.get(job.id)},
         **(to.view_of(rows.inventories.get(j["inventory"]), j) if to is deployers.SERVERS else to.view(db, j)),  # servers: read ahead
-        "imageTags": img["tags"],
+        "imageTags": few_tags(img["tags"], {j["tagNow"], prev}),
         "latestTag": img["tags"][0]["name"] if img["tags"] else None,
-        "prevTag": s.prev_tag(db, j, img, rows.last_ok.get(job.name)),
+        "prevTag": prev,
         "build": rows.stage(db, job, githooks.worth_showing(githooks.job_build(db, job, scope, rows.builds)), job.tag_now),
         "extraImages": [extra_view(db, job, x, scope, rows) for x in job.extra_images or []],
         # The services of the job's files that run each image, by "<ref>|<variable>", to name the versions with.
@@ -101,11 +119,10 @@ def job_view(db: Session, job: m.Job, scope: set[str] | None, who: m.Member | No
 
 def extra_view(db: Session, job: m.Job, x: dict, scope: set[str] | None = None, rows: ViewRows | None = None) -> dict:
     """An extra watched image with the tags Wharfline knows (newest first) and its CI build worth showing."""
-    img = rows.images.get(x["ref"]) if rows else db.get(m.Image, x["ref"])
-    tags = [t.name for t in img.tags] if img else []
-    return {**x, "tags": tags, "latestTag": tags[0] if tags else None,
-            "build": (rows.stage if rows else deploystatus.with_deploy_stage)(
-                db, job, githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope, rows.builds if rows else None)), x.get("tagNow"))}
+    rows = rows or ViewRows(db, [job])
+    tags = [t["name"] for t in rows.image(x["ref"])["tags"]]
+    return {**x, "tags": few_tags(tags, {x.get("tagNow"), x.get("defaultTag")}), "latestTag": tags[0] if tags else None,
+            "build": rows.stage(db, job, githooks.worth_showing(githooks.image_build(db, job, x["ref"], scope, rows.builds)), x.get("tagNow"))}
 
 
 def job_views(db: Session, jobs: list[m.Job], scope: set[str] | None, who: m.Member | None,
@@ -213,8 +230,10 @@ def dashboard_alerts(db: Session, who: m.Member | None, hosts: list[m.Host], nam
         job_ids = {j.id for j in (all_jobs(db, who) if jobs is None else jobs)}
         cutoff = time.time() - FAILED_DAYS * 86400
         seen: set[str] = set()
-        recent = db.scalars(select(m.Run).where(m.Run.started_at >= cutoff, m.Run.status.notin_(("approval", "rejected", "queued")))
-                            .order_by(m.Run.no.desc()))
+        # Each job's latest run only (DISTINCT ON), newest first: not every run of the last days.
+        latest = (select(m.Run).where(m.Run.job_id.in_(job_ids), m.Run.started_at >= cutoff, m.Run.status.notin_(("approval", "rejected", "queued")))
+                  .order_by(m.Run.job_id, m.Run.no.desc()).distinct(m.Run.job_id))
+        recent = sorted(db.scalars(latest), key=lambda r: r.no, reverse=True) if job_ids else []
         for r in recent:
             if r.job_id in seen or r.job_id not in job_ids:
                 continue

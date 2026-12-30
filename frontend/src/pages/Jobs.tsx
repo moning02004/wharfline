@@ -156,6 +156,36 @@ function BuildLine({ job }: { job: Job }) {
   );
 }
 
+/** Above the job list, in small type: how many jobs, and how many are deploying, building, waiting or failed now. */
+function JobCounts({ jobs, total }: { jobs: Job[]; total: number }) {
+  const count = (f: (j: Job) => boolean) => jobs.filter(f).length;
+  const items: { label: string; n: number; tone: "accent" | "warn" | "bad"; pulse?: boolean }[] = [
+    { label: "배포 중", n: count((j) => j.last.status === "run" || j.last.status === "queued"), tone: "accent", pulse: true },
+    { label: "빌드 중", n: count((j) => jobBuilds(j).some((b) => b.active)), tone: "accent", pulse: true },
+    { label: "승인 대기", n: count((j) => j.last.status === "approval"), tone: "warn" },
+    { label: "실패", n: count((j) => j.last.status === "bad"), tone: "bad" },
+  ];
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 -mb-1 text-[12.5px] text-muted tabular-nums">
+      <span>
+        총 <b className="font-semibold text-fg">{jobs.length}</b>
+        {jobs.length !== total && <span className="text-faint"> / {total}</span>}
+      </span>
+      {items.map((x) =>
+        x.n ? (
+          <Dot key={x.label} tone={x.tone} pulse={x.pulse}>
+            <span className="font-normal text-muted">{x.label}</span> <b className="font-semibold text-fg">{x.n}</b>
+          </Dot>
+        ) : (
+          <span key={x.label} className="text-faint">
+            {x.label} 0
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** The job's web links (작업 편집 → 링크): open in a new tab without opening the job. */
 export function JobLinks({ job, className }: { job: Job; className?: string }) {
   const links = job.links ?? [];
@@ -457,6 +487,7 @@ export function Jobs() {
           onChange={setLayout}
         />
       </div>
+      <JobCounts jobs={found} total={data.length} />
       {layout === "cards" ? (
         rows.length ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
@@ -972,13 +1003,16 @@ function BackLink() {
   );
 }
 
+/** 실행 기록 shows the newest runs; older ones stay in the database (a full list grew to megabytes). */
+const RUNS_SHOWN = 300;
+
 export function Runs() {
   const nav = useNavigate();
-  const { data: all } = useApi<Run[]>("/runs");
   const { openLog } = useRun();
   const { can } = useApp();
   const [params, setParams] = useSearchParams();
   const jobId = params.get("job");
+  const { data: all } = useApi<Run[]>(`/runs?limit=${RUNS_SHOWN}${jobId ? `&job=${encodeURIComponent(jobId)}` : ""}`);
   // /runs?run=123 (the link in a deploy notification) opens that run's log.
   const openNo = Number(params.get("run")) || 0;
   useEffect(() => {
@@ -999,7 +1033,7 @@ export function Runs() {
         desc={
           waiting
             ? `승인 대기 ${waiting}건이 있어요.`
-            : "로그는 90일 보관하고, 비밀 값은 가려서 저장해요."
+            : `최근 ${RUNS_SHOWN}건을 보여 줘요. 로그는 90일 보관하고, 비밀 값은 가려서 저장해요.`
         }
       />
       {jobId && (
