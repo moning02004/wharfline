@@ -7,7 +7,7 @@ import type { Build, Job, KubeTarget, RepoCheck, RunDetail, RunEvent, RunService
 import { PreflightPanel, usePreflight } from "../components/Preflight";
 import { stepLabel, toTag } from "../lib/steps";
 import { BuildBadge, PROVIDER_NAME, buildNo, buildState, elapsed } from "../components/BuildBadge";
-import { ServicesPanel, UP_KEEPS, UP_MODES, UpModeField, upModeText, useDownChoices } from "../components/ComposeServices";
+import { PickDeploy, ServicesPanel, UP_KEEPS, UP_MODES, UpModeField, upModeText, useDownChoices } from "../components/ComposeServices";
 import { FailureCard } from "../components/FailureCard";
 import { Icon } from "../components/Icon";
 import { Term } from "../components/Term";
@@ -64,6 +64,8 @@ export interface RunOptions {
   promote?: { label: string; from: string; to: string };
   /** Open with these services picked to go down first. */
   down?: string[];
+  /** Open with only these services to deploy. */
+  only?: string[];
 }
 
 export function useRun() {
@@ -205,10 +207,19 @@ function ConfirmRun({
   const extraOk = Object.values(extraTags).every((t) => t === "latest" || TAG_RE.test(t));
   const [busy, setBusy] = useState(false);
   const [upMode, setUpMode] = useState<UpMode>(opt.down ? "some" : (job.upMode ?? "replace")); // for this run only
-  const choices = useDownChoices(job.canDown ? job.id : null, null, !!job.canDown);
+  const allChoices = useDownChoices(job.canDown ? job.id : null, null, !!job.canDown);
+  // 배포할 서비스 (null: all): the others stay as they are, and 배포 방식 only takes down ones that are deployed.
+  const [only, setOnly] = useState<string[] | null>(opt.only ?? null);
+  const choices = only ? { list: allChoices.list?.filter((x) => only.includes(x.name)) ?? null, bad: allChoices.bad.filter((n) => only.includes(n)) } : allChoices;
   const [picks, setPicks] = useState<string[] | null>(null); // null: nobody touched the list yet
-  const picked = picks ?? opt.down ?? [...new Set([...(job.downServices ?? []), ...choices.bad])];
-  const upOk = !job.canDown || upMode !== "some" || (picked.length > 0 && !!choices.list && (!choices.list.length || picked.every((n) => choices.list!.some((x) => x.name === n))));
+  const picked = (picks ?? opt.down ?? [...new Set([...(job.downServices ?? []), ...allChoices.bad])]).filter((n) => !only || only.includes(n));
+  const onlyOk = !only || only.length > 0;
+  const upOk = onlyOk && (!job.canDown || upMode !== "some" || (picked.length > 0 && !!choices.list && (!choices.list.length || picked.every((n) => choices.list!.some((x) => x.name === n)))));
+  // A version row whose services are all left out keeps the version running now.
+  const offRow = (ref: string, v: string) => {
+    const svc = job.imageServices?.[`${ref}|${v}`] ?? [];
+    return !!only && svc.length > 0 && !svc.some((n) => only.includes(n));
+  };
 
   // Latest CI build of every tracked image ("" = the main image), polled while any runs,
   // so a deploy can wait for the fresh tags.
@@ -261,7 +272,18 @@ function ConfirmRun({
   const repoOk = !fromRepo || (!!repoCheck && (!mustLook || seenRepo === repoCheck.digest));
 
   // What it changes and whether it can work. The server looks again when the deploy starts, so this only decides the button.
-  const look = usePreflight(job.id, { tag: tag || "latest", groups: sel, extraTags }, tagOk && extraOk && (!hasImage || !!tag));
+  // What goes out: a row 배포할 서비스 leaves out keeps the version running now.
+  const keepNow = (useTag: string, useExtra: Record<string, string>) => ({
+    tag: hasImage && offRow(job.image!, "") && job.tagNow && job.tagNow !== "-" ? job.tagNow : useTag,
+    extra: Object.fromEntries(
+      Object.entries(useExtra).map(([k, t]) => {
+        const x = extras.find((e) => e.var === k);
+        return [k, x && offRow(x.ref, k) && x.tagNow && x.tagNow !== "-" ? x.tagNow : t];
+      }),
+    ),
+  });
+  const sent = keepNow(tag || "latest", extraTags);
+  const look = usePreflight(job.id, { tag: sent.tag, groups: sel, extraTags: sent.extra }, tagOk && extraOk && (!hasImage || !!tag));
   const blocked = !!look.data?.blocked;
 
   const go = async (useTag = tag, useExtra = extraTags) => {
@@ -269,9 +291,11 @@ function ConfirmRun({
     const sameVersion = opt.tag !== undefined ? useTag === opt.tag : Object.entries(useExtra).every(([k, v]) => openedWith[k] === v);
     setBusy(true);
     try {
+      const { tag: sendTag, extra: sendExtra } = keepNow(useTag, useExtra);
       const r = await api.post<{ no: number; status: string; after?: number }>(`/jobs/${job.id}/runs`, {
-        tag: useTag, groups: sel, extraTags: useExtra, rollback: !!opt.rollback && sameVersion, repoDigest: repoCheck?.digest ?? "",
+        tag: sendTag, groups: sel, extraTags: sendExtra, rollback: !!opt.rollback && sameVersion, repoDigest: repoCheck?.digest ?? "",
         ...(job.canDown ? { upMode, ...(upMode === "some" ? { downServices: picked } : {}) } : {}),
+        ...(only ? { services: only } : {}),
       });
       if (r.status === "approval") onRequested();
       else {
@@ -317,7 +341,8 @@ function ConfirmRun({
   // 버전 rows: the version running now beside the name, the picker for what this deploy puts up.
   const extraNow = (x: (typeof extras)[number]) => (x.tagNow && x.tagNow !== "-" ? x.tagNow : null);
   const mainNow = job.tagNow && job.tagNow !== "-" ? job.tagNow : null;
-  const changes = (hasImage && resolved !== mainNow ? 1 : 0) + extras.filter((x) => x.var && extraTags[x.var] !== extraNow(x)).length;
+  const changes =
+    (hasImage && resolved !== mainNow && !offRow(job.image!, "") ? 1 : 0) + extras.filter((x) => x.var && extraTags[x.var] !== extraNow(x) && !offRow(x.ref, x.var)).length;
   // Only images whose version can be picked count; fixed tags in the files are left out of the dialog.
   const imageCount = (hasImage ? 1 : 0) + extras.filter((x) => x.var).length;
   const behind = (hasImage && !!latestTag && resolved !== latestTag) || extras.some((x) => x.var && x.latestTag && extraTags[x.var] !== x.latestTag);
@@ -402,6 +427,15 @@ function ConfirmRun({
             onWait={setWaitForBuild}
           />
         )}
+        {job.canDown && (allChoices.list?.length ?? 0) > 1 && (
+          <section className="flex flex-col gap-2">
+            <h4 className="m-0 text-[12px] font-semibold text-muted">
+              배포할 서비스
+              {only && <span className="font-medium"> · {only.length}개만</span>}
+            </h4>
+            <PickDeploy choices={allChoices} picked={only} onPick={setOnly} label="배포할 서비스" />
+          </section>
+        )}
         {imageCount > 0 && (
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
@@ -423,6 +457,7 @@ function ConfirmRun({
               {hasImage && (
                 <VersionRow
                   {...rowName(job, job.image!, "", imageName(job.image!))}
+                  off={offRow(job.image!, "")}
                   now={mainNow}
                   badge={badge(resolved, mainNow, latestTag)}
                   error={!tagOk ? "태그는 영문, 숫자, 점(.), 밑줄(_), 하이픈(-)만 쓸 수 있어요." : undefined}
@@ -486,6 +521,7 @@ function ConfirmRun({
                   <VersionRow
                     key={k}
                     {...rowName(job, x.ref, x.var, fallback, x.tagVar, x.fileVar)}
+                    off={offRow(x.ref, x.var)}
                     build={build?.active ? build : undefined}
                     now={now}
                     badge={badge(extraTags[x.var], now, x.latestTag)}
@@ -779,6 +815,7 @@ function VersionRow({
   now,
   badge,
   error,
+  off,
   children,
 }: {
   name: string;
@@ -787,8 +824,17 @@ function VersionRow({
   now: string | null;
   badge: React.ReactNode;
   error?: string;
+  /** 배포할 서비스 leaves every service of this image out: it stays as it runs. */
+  off?: boolean;
   children: React.ReactNode;
 }) {
+  if (off)
+    return (
+      <div className="px-3.5 py-3 flex flex-col gap-1 opacity-70">
+        <RowTitle name={name} about={about} now={now} />
+        <span className="text-[12.5px] text-muted">이번에는 배포하지 않아요. 지금 버전 그대로예요.</span>
+      </div>
+    );
   return (
     <div className="px-3.5 py-3 flex flex-col gap-1.5">
       <RowTitle name={name} about={about} build={build} now={now} />
@@ -1097,7 +1143,8 @@ function RunLog({ no, onClose }: { no: number; onClose: () => void }) {
                 </span>
               ))}{" "}
               {run.method && <>· {run.method} </>}
-              {run.upMode && <>· {run.upMode === "replace" ? UP_MODES.replace.label : <strong className="font-semibold text-warn">{upModeText(run.upMode, run.downServices)}</strong>} </>}· {run.inventory} / {run.target}
+              {run.upMode && <>· {run.upMode === "replace" ? UP_MODES.replace.label : <strong className="font-semibold text-warn">{upModeText(run.upMode, run.downServices)}</strong>} </>}
+              {run.onlyServices?.length ? <>· <strong className="font-semibold">{run.onlyServices.join(", ")}만 배포</strong> </> : null}· {run.inventory} / {run.target}
               {run.filesVer ? (
                 <>
                   {" · "}

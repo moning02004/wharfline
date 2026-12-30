@@ -132,6 +132,7 @@ class Plan:
     app: str = ""  # the job's name as a folder or project name
     up_mode: str | None = None  # replace | some | down (app/composeup.py)
     down_services: list[str] | None = None  # the picked ones of "some"
+    only_services: list[str] | None = None  # 배포할 서비스: the only ones started (composeup.only); None: all
     t0: float = field(default_factory=time.time)  # when the run began
     sites: list[dict[str, Any]] = field(default_factory=list)  # 도메인 (jobsites), routed after a successful deploy
     # images this run deploys, pinned to the registry's digest when the run starts: [{ref, tag, role, var, tagVar}]
@@ -281,12 +282,16 @@ def _fill(db: Session, plan: Plan, job: dict, groups: list[str], tag: str, runne
         if composeup.uses(plan.script):
             plan.compose = job
             plan.up_mode, plan.down_services = composeup.way_of(job, job.get("runMode"), job.get("runDown"))
+            plan.only_services = job.get("runOnly")
         plan.per_image = [dict(x) for x in job.get("extraImages") or [] if x.get("fileVar")]
         plan.files = bundles.per_image_files([dict(f) for f in (row.files if row else None) or []], plan.per_image)
         fresh = bool(row and row.compose and row.repo)  # its compose file is read again when it runs (refresh_compose)
-        if bad := composeup.problem(plan.script, plan.up_mode, plan.down_services, None if fresh else service_names(plan.files)):
+        known = None if fresh else service_names(plan.files)
+        if bad := (composeup.problem(plan.script, plan.up_mode, plan.down_services, known)
+                   or composeup.only_problem(plan.script, plan.only_services, known)):
             raise PlanError(bad)
-        plan.script = composeup.applied(plan.script, plan.up_mode, plan.down_services)
+        plan.up_mode, plan.down_services = composeup.with_only(plan.up_mode, plan.down_services, plan.only_services)
+        plan.script = composeup.applied(composeup.only(plan.script, plan.only_services), plan.up_mode, plan.down_services)
         bad = bundles.image_line_problem(plan.files)
         if bad:
             raise PlanError(bad)
@@ -1403,7 +1408,8 @@ async def refresh_compose(plan: Plan, out: Out) -> bool:
         plan.files = bundles.per_image_files([{"path": base if bundles.is_compose_name(base) else COMPOSE_FILE, "content": content}],
                                              plan.per_image)
         bad = bundles.image_line_problem(plan.files) or (
-            composeup.problem(plan.compose["script"], plan.up_mode, plan.down_services, service_names(plan.files)) if plan.compose else "")
+            composeup.problem(plan.compose["script"], plan.up_mode, plan.down_services, service_names(plan.files))
+            or composeup.only_problem(plan.compose["script"], plan.only_services, service_names(plan.files)) if plan.compose else "")
         if bad:
             out.line("r", f"✘ {bad}")
             return False
@@ -1479,7 +1485,8 @@ async def _run_script(plan: Plan, out: Out) -> bool:
             alive.append(t)
             bump(t, "ok")
         # Services docker rollout can replace, from the compose file this run uploads (`for s in $ROLLOUT_SERVICES`).
-        plan.variables["ROLLOUT_SERVICES"] = " ".join(bundles.rollout_services(plan.files))
+        plan.variables["ROLLOUT_SERVICES"] = " ".join(n for n in bundles.rollout_services(plan.files)
+                                                     if plan.only_services is None or n in plan.only_services)
         out.line("", "환경 변수: " + " ".join(f"{k}={v}" for k, v in plan.variables.items()))
         out.end("서버 연결", bool(alive))
         if not alive:

@@ -118,6 +118,51 @@ function PickServices({ choices, picked, onPick, disabled }: { choices: DownChoi
   );
 }
 
+/** 배포할 서비스 / 자동 배포할 서비스: which services of the compose file go out. `picked` null: all of them. */
+export function PickDeploy({ choices, picked, onPick, label, disabled }: {
+  choices: DownChoices;
+  picked: string[] | null;
+  onPick: (v: string[] | null) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  if (!choices.list) return <p className="m-0 text-[12.5px] text-muted">서비스 목록을 불러오고 있어요…</p>;
+  const names = choices.list.map((x) => x.name);
+  const on = picked ?? names;
+  const set = (next: string[]) => onPick(names.every((n) => next.includes(n)) ? null : names.filter((n) => next.includes(n)));
+  // Started alone (--no-deps): what a picked one needs is left as it is, and must already be running.
+  const needs = [...new Set(choices.list.filter((x) => on.includes(x.name)).flatMap((x) => x.needs).filter((n) => !on.includes(n)))];
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div role="group" aria-label={label} className="rounded-lg border border-line bg-surface divide-y divide-line overflow-hidden">
+        {choices.list.map((x) => (
+          <label key={x.name} className={cx("flex items-center gap-2.5 px-3 py-1.5 text-[13px]", !disabled && "cursor-pointer hover:bg-hover")}>
+            <input
+              type="checkbox"
+              className="accent-(--accent) size-3.5"
+              checked={on.includes(x.name)}
+              disabled={disabled}
+              onChange={(e) => set(e.target.checked ? [...on, x.name] : on.filter((n) => n !== x.name))}
+            />
+            <span className="font-medium min-w-[72px] break-all">{x.name}</span>
+            {x.now && <Dot tone={TONE[x.now.state]}>{x.now.text}</Dot>}
+          </label>
+        ))}
+      </div>
+      {!on.length ? (
+        <p className="m-0 text-[12px] text-warn">배포할 서비스를 하나 이상 골라 주세요.</p>
+      ) : picked ? (
+        <p className="m-0 text-[12px] text-muted break-keep">고르지 않은 서비스는 건드리지 않고 지금 그대로 둬요.</p>
+      ) : null}
+      {picked && needs.length > 0 && (
+        <p className="m-0 text-[12px] text-warn break-keep">
+          {josa(needs.join(", "), "은", "는")} 고른 서비스가 쓰는 서비스예요. 같이 고르지 않으면 지금 떠 있는 그대로 써요(꺼져 있으면 띄우지 않아요).
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function UpModeField({ value, onChange, picked, onPick, choices, usual, disabled }: {
   value: UpMode;
   onChange: (v: UpMode) => void;

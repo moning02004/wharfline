@@ -308,6 +308,8 @@ export interface Job {
   upMode?: UpMode;
   /** The services "some" takes down first. */
   downServices?: string[];
+  /** 자동 배포할 서비스: auto deploys start only these; null: all of them. */
+  autoServices?: string[] | null;
   /** 올린 뒤 지켜보기 in seconds; 0: off, null: the default. */
   watch?: number | null;
   last: { status: Status; time: string; duration: string; /** epoch seconds the last run ended */ at: number | null; /** the newest run's number, none before the first */ no?: number | null };
@@ -553,6 +555,8 @@ export interface Run {
   /** 배포 방식 of a docker compose job in this run; null: no compose, or not recorded. */
   upMode?: UpMode | null;
   downServices?: string[] | null;
+  /** 배포할 서비스: the only ones this run started; null: all. */
+  onlyServices?: string[] | null;
   /** What started it (null for runs from before this was kept). */
   origin?: "manual" | "auto" | "retry" | "rollback" | null;
   /** Why it failed (app/ops/failure.py) */

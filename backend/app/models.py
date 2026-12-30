@@ -409,6 +409,8 @@ class Job(Base):
     # None: replace what changed
     up_mode: Mapped[str | None] = mapped_column(String(16))
     down_services: Mapped[list | None] = mapped_column(JSONB)
+    # 자동 배포할 서비스 (app/composeup.only): auto deploys start only these services of the compose file; None: all of them
+    auto_services: Mapped[list | None] = mapped_column(JSONB)
     # 올린 뒤 지켜보기 (app/composestate.py): seconds the containers are watched after a compose deploy, 0: off; None: the default
     watch: Mapped[int | None] = mapped_column(Integer)
     # 배포 방식 (app/deployers.py): compose (servers; `inventory` and `targets`) | kubernetes (`kube`)
@@ -456,7 +458,7 @@ class Job(Base):
                 "createdBy": self.created_by, "hookHold": self.hook_hold, "verify": self.verify,
                 # A job that runs docker compose: how it goes up, whether it can go down first, and how long it is watched (0: off).
                 "usesCompose": composeup.uses(self.script), "canDown": composeup.can_down(self.script), "upMode": self.up_mode or "replace", "downServices": self.down_services or [],
-                "watch": self.watch}
+                "autoServices": self.auto_services, "watch": self.watch}
 
 
 def _image_refs(extras: list[dict[str, str]] | None) -> list[str]:
@@ -525,6 +527,7 @@ class Run(Base):
     # replace | some | down: how a docker compose job goes up in this run (app/composeup.py); None: no compose, or from before this was kept
     up_mode: Mapped[str | None] = mapped_column(String(16))
     down_services: Mapped[list | None] = mapped_column(JSONB)  # the ones "some" takes down first
+    only_services: Mapped[list | None] = mapped_column(JSONB)  # 배포할 서비스: the only ones this run starts (composeup.only); None: all
     # What became of each service, with the end of its log after a failure (app/composestate.py). Logs only for members who may run.
     services: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
 
@@ -533,7 +536,7 @@ class Run(Base):
              "status": self.status, "by": self.by, "trigger": self.trigger, "time": self.time, "at": self.started_at, "duration": self.duration,
              "requestedBy": self.requested_by, "decidedBy": self.decided_by, "extraTags": self.extra_tags or {}, "filesVer": self.files_ver,
              "buildId": self.build_id, "origin": self.origin, "failure": self.failure, "opsActionId": self.ops_action_id, "upMode": self.up_mode, "downServices": self.down_services,
-             "decidedAt": self.decided_at.isoformat() if self.decided_at else None}
+             "onlyServices": self.only_services, "decidedAt": self.decided_at.isoformat() if self.decided_at else None}
         if self.steps:
             d["steps"] = self.steps
         return d

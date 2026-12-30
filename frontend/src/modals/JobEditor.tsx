@@ -10,7 +10,7 @@ import { useEditEnv } from "./EnvPatchModal";
 import { GroupSelect } from "../components/GroupSelect";
 import { Icon } from "../components/Icon";
 import { ModalBody, ModalFoot, ModalHead, YesNoModal } from "../components/Modal";
-import { UpModeField, useDownChoices, usesCompose } from "../components/ComposeServices";
+import { PickDeploy, UpModeField, useDownChoices, usesCompose } from "../components/ComposeServices";
 import { DEFAULT_WATCH, VerifyField, WatchField, verifyBody, verifyDraft, verifyError, watchError } from "../components/VerifyField";
 import { GuideContext, JOB_STEPS, TipSpot, type JobStepId, type TipId } from "./JobGuide";
 import { copyText, NewHostModal, NewInventoryModal, NewKeyModal, NewRegistryModal } from "./ResourceModals";
@@ -488,6 +488,9 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
   const typedFiles = files.some((f) => f.content) ? files : null;
   const downChoices = useDownChoices(editing && job ? job.id : null, typedFiles, composed && upMode === "some");
   const [watch, setWatch] = useState(job?.watch != null ? String(job.watch) : "");
+  // 자동 배포할 서비스 (null: all): auto deploys start only these, and leave the others as they are.
+  const [autoOnly, setAutoOnly] = useState<string[] | null>(job?.autoServices ?? null);
+  const autoChoices = useDownChoices(editing && job ? job.id : null, typedFiles, composed && hook);
   const [sites, setSites] = useState<SiteDraft[]>(() => (job?.sites ?? []).map((x) => ({ ...x, id: ++stepSeq })));
   const [prot, setProt] = useState(job ? job.protected : true);
   const lock = job?.lock ?? true; // kept as saved: a job always deploys one run at a time now
@@ -893,7 +896,7 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
     links: links.filter((l) => l.url.trim()).map((l) => ({ name: l.name.trim(), url: l.url.trim() })),
     ...(fixedSafety ? {} : { sites: sites.filter((x) => x.domain.trim() || x.target.trim()).map((x) => ({ domain: x.domain.trim(), target: x.target.trim() })) }),
     verify: verifyBody(verify),
-    ...(composed ? { upMode, ...(upMode === "some" ? { downServices } : {}), watch: watch ? +watch : DEFAULT_WATCH } : {}),
+    ...(composed ? { upMode, ...(upMode === "some" ? { downServices } : {}), watch: watch ? +watch : DEFAULT_WATCH, autoServices: hook ? autoOnly ?? [] : [] } : {}),
     protected: prot,
     lock,
     rollback: rb,
@@ -2053,6 +2056,15 @@ function JobEditor({ mode, job, onClose, initialGuide }: { mode: Mode; job?: Job
                     </div>
                   )}
                   {hook && scriptLike && trackedRow}
+                  {hook && composed && (autoChoices.list?.length ?? 0) > 1 && (
+                    <div className="flex flex-col gap-1.5 px-3.5 pb-3">
+                      <span className="text-[12.5px] font-semibold text-fg">자동 배포할 서비스</span>
+                      <PickDeploy choices={autoChoices} picked={autoOnly} onPick={setAutoOnly} label="자동 배포할 서비스" disabled={fixedSafety} />
+                      <span className="text-[12px] text-muted">
+                        고른 서비스만 자동으로 새로 띄워요. 고르지 않은 서비스만 쓰는 이미지에 새 버전이 올라와도 자동 배포하지 않아요. 수동 배포는 배포 창에서 따로 골라요.
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <Toggle
                   checked={prot}

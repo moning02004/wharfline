@@ -427,6 +427,7 @@ class JobIn(BaseModel):
     # Jobs that run docker compose (app/composeup.py, app/composestate.py). None: the default on create, keep it on edit.
     upMode: Literal["replace", "some", "down"] | None = None  # 배포 방식: replace what changed, or take some or everything down first
     downServices: list[str] | None = None  # the ones "some" takes down
+    autoServices: list[str] | None = None  # 자동 배포할 서비스: auto deploys start only these; [] or every one: all. None: keep on edit
     watch: int | None = None  # 올린 뒤 지켜보기 in seconds; 0: off
 
 
@@ -473,6 +474,24 @@ def check_up(body: JobIn, script: list[dict[str, str]] | None, files: list[dict]
     return mode, picked if mode == "some" else None
 
 
+def check_auto_services(body: JobIn, script: list[dict[str, str]] | None, files: list[dict] | None, kept: m.Job | None = None) -> list[str] | None:
+    """jobs.auto_services: None for all of them. What was saved goes when the steps can't start some alone any more."""
+    picked = body.autoServices if body.autoServices is not None else (kept.auto_services if kept else None)
+    if not picked:
+        return None
+    known = executor.service_names(files or [])
+    if not any(u.whole for u in composeup.ups(script)):
+        if body.autoServices is None:
+            return None
+        raise HTTPException(400, f"자동 배포할 서비스: {composeup.CANNOT_ONLY}")
+    picked = composeup.only_of(picked, known)
+    if bad := composeup.only_problem(script, picked, known):
+        if body.autoServices is None:
+            return None
+        raise HTTPException(400, f"자동 배포할 서비스: {bad}")
+    return picked
+
+
 def check_watch(seconds: int | None, kept: int | None = None) -> int | None:
     """jobs.watch: 0..600 seconds, None for the default (which may change later)."""
     if seconds is None:
@@ -488,7 +507,7 @@ NO_EDIT = "이 작업을 고칠 권한이 없어요."
 FIELD_LABELS = {
     "name": "이름", "playbook": "배포 방법", "files": "파일", "images": "추가 이미지", "vars": "플레이북 변수",
     "target": "배포 대상", "runUser": "실행 계정", "image": "이미지", "env": "환경 변수",
-    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "perImage": "이미지마다 버전", "verify": "배포 후 확인", "up": "배포 방식", "watch": "올린 뒤 지켜보기",
+    "editors": "편집 권한", "hook": "자동 배포", "delay": "빌드 완료 대기 시간", "build": "빌드 레포", "links": "링크", "sites": "도메인", "detect": "변경 감지", "perImage": "이미지마다 버전", "verify": "배포 후 확인", "up": "배포 방식", "autoServices": "자동 배포할 서비스", "watch": "올린 뒤 지켜보기",
     "protected": "운영 보호", "lock": "동시 실행 잠금", "rollback": "실패 시 되돌리기",
 }
 
@@ -664,13 +683,7 @@ def with_site_links(links: list[dict[str, str]] | None, sites: list[dict[str, st
 
 
 def image_services_of(job: m.Job) -> dict[str, list[str]]:
-    """bundles.image_services, with each image of 이미지마다 버전 under its own variable too."""
-    out = bundles.image_services(job.files or [])
-    for x in job.extra_images or []:
-        if x.get("fileVar"):
-            key = "" if x["fileVar"] == "IMAGE_TAG" else re.sub(r"_TAG$", "", x["fileVar"])
-            out[f"{x['ref']}|{x['var']}"] = out.get(f"{x['ref']}|{key}", [])
-    return out
+    return bundles.job_image_services(job.files, job.extra_images)
 
 
 def derived_images(db: Session, files: list[dict] | None, current: list[dict] | None,
@@ -1070,7 +1083,7 @@ def create_job(body: JobIn, db: Session = Depends(get_db), scope: set[str] | Non
         play_vars=play_vars, compose=body.compose is not None, run_user=check_run_user(body.runUser),
         detect_changes=bool(body.detectChanges) and repo is not None and script is not None, verify=verifier.check(body.verify),
         tag_per_image=per_image,
-        up_mode=up[0], down_services=up[1], watch=check_watch(body.watch),
+        up_mode=up[0], down_services=up[1], auto_services=check_auto_services(body, script, files), watch=check_watch(body.watch),
     )
     refs = buildrepos.refs_of(ref, extras)
     job.build_repos = githooks.with_known(db, check_build_repos(body.buildRepos or [], ref, extras, []), refs, refs)
@@ -1161,7 +1174,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         else check_build_repos(body.buildRepos, ref, extra_images, job.build_repos), "links": (job.links or None) if body.links is None else check_links(body.links),
         "sites": jobsites.active(job.sites) if body.sites is None else check_sites(db, body.sites, job.id),
         "verify": job.verify if body.verify is None else verifier.check(body.verify),
-        "up": check_up(body, script, files, job), "watch": check_watch(body.watch, job.watch),
+        "up": check_up(body, script, files, job), "autoServices": check_auto_services(body, script, files, job), "watch": check_watch(body.watch, job.watch),
     }
     new["links"] = with_site_links(new["links"], new["sites"], jobsites.active(job.sites))
     old = {
@@ -1174,7 +1187,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         "runUser": job.run_user,
         "build": job.build_repos or [], "links": job.links or None,
         "sites": jobsites.active(job.sites),
-        "detect": job.detect_changes, "perImage": job.tag_per_image, "verify": job.verify, "up": (job.up_mode, job.down_services), "watch": job.watch,
+        "detect": job.detect_changes, "perImage": job.tag_per_image, "verify": job.verify, "up": (job.up_mode, job.down_services), "autoServices": job.auto_services, "watch": job.watch,
     }
     refs, had = buildrepos.refs_of(ref, extra_images), buildrepos.refs_of(job.image, job.extra_images)
     new["build"] = githooks.with_known(db, new["build"], refs, [r for r in refs if r not in had])
@@ -1198,6 +1211,7 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
     job.detect_changes, job.verify, job.watch = new["detect"], new["verify"], new["watch"]
     job.tag_per_image = per_image
     job.up_mode, job.down_services = new["up"]
+    job.auto_services = new["autoServices"]
     job.links = new["links"]
     job.sites = jobsites.merge(job.sites, new["sites"])
     share_links(db, job, old["build"])
@@ -1317,6 +1331,7 @@ class RunIn(BaseModel):
     extraTags: dict[str, str] = {}  # {VAR: tag} for extra images; missing ones keep their current tag
     upMode: Literal["replace", "some", "down"] | None = None  # 배포 방식 for this one run; None: the job's
     downServices: list[str] | None = None  # the services "some" takes down
+    services: list[str] | None = None  # 배포할 서비스: only these start this run; None: all
     repoDigest: str = ""  # the repo files the dialog showed and someone confirmed (repofiles.Sync.digest)
 
 
@@ -1375,11 +1390,15 @@ async def run_job(job_id: str, body: RunIn, db: Session = Depends(get_db)):  # a
             raise HTTPException(409, "저장소 파일이 바뀌었어요. 배포 창에서 바뀐 내용을 확인해 주세요.")
         repofiles.apply(db, job, sync)
         j = job.to_dict()
-    if bad := composeup.problem(job.script, mode, down, executor.service_names(job.files or [])):
+    known = executor.service_names(job.files or [])
+    only = composeup.only_of(body.services, known)
+    if bad := composeup.problem(job.script, mode, down, known) or composeup.only_problem(job.script, only, known):
         raise HTTPException(400, bad)
     if job.protected and not s.can(me, "run_protected"):
-        return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags, up_mode=mode, down_services=down)
-    return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags, up_mode=mode, down_services=down)
+        return runner.request_approval(db, j, body.groups, tag, trigger, email, extra_tags=body.extraTags, up_mode=mode, down_services=down,
+                                       only_services=only)
+    return runner.start_run(db, j, body.groups, tag, trigger, requested_by=email, extra_tags=body.extraTags, up_mode=mode, down_services=down,
+                            only_services=only)
 
 
 class UploadIn(BaseModel):

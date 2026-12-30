@@ -525,3 +525,20 @@ def file_images(files: list[dict]) -> list[dict]:
                 seen.add(key)
                 out.append(item)
     return out
+
+
+def job_image_services(files: list[dict] | None, extras: list[dict] | None) -> dict[str, list[str]]:
+    """image_services, with each image of 이미지마다 버전 under its own variable too."""
+    out = image_services(files or [])
+    for x in extras or []:
+        if x.get("fileVar"):
+            key = "" if x["fileVar"] == "IMAGE_TAG" else re.sub(r"_TAG$", "", x["fileVar"])
+            out[f"{x['ref']}|{x['var']}"] = out.get(f"{x['ref']}|{key}", [])
+    return out
+
+
+def outside(files: list[dict] | None, extras: list[dict] | None, image: str | None, services: list[str]) -> set[str]:
+    """The variables ("" for the main image) whose images only services other than `services` run: 자동 배포할 서비스 leaves them be."""
+    by = job_image_services(files, extras)
+    pairs = ([(image, "")] if image else []) + [(x["ref"], x["var"]) for x in extras or [] if x.get("var")]
+    return {v for ref, v in pairs if (names := by.get(f"{ref}|{v}")) and not set(names) & set(services)}

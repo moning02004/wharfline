@@ -204,3 +204,76 @@ def problem(script: list[dict[str, str]] | None, mode: str | None, picked: list[
         return NONE_PICKED
     odd = [n for n in picked if not SERVICE.fullmatch(n) or (known is not None and n not in known)]
     return f"compose 파일에 없는 서비스예요: {', '.join(n[:60] for n in odd[:5])}. 내릴 서비스를 다시 골라 주세요." if odd else ""
+
+
+# ---------- 배포할 서비스: a run (or a job's auto deploys) that starts only some services ----------
+#
+# Every `docker compose … up` and `pull` of the steps that is for all services gets the picked ones named instead, `up` with
+# --no-deps: Compose would otherwise make a dependency that changed anew too, and "the others stay as they are" is the point.
+# --remove-orphans goes as well, for the same reason. A command that already names services is left as written.
+
+PULL = re.compile(UP.pattern.replace(r"[ \t]+up(?![\w-])", r"[ \t]+pull(?![\w-])"), re.M | re.X)
+NONE_TO_DEPLOY = "배포할 서비스를 하나 이상 골라 주세요."
+CANNOT_ONLY = ("이 작업은 서비스를 골라 배포할 수 없어요. 단계 안에 모든 서비스를 올리는 docker compose up이 있어야 해요 "
+               "(예: docker compose up -d).")
+ORPHANS = re.compile(r"[ \t]+--remove-orphans(?=[ \t]|$)")
+
+
+def _named(run: str, rx: re.Pattern[str], names: str, up: bool) -> str:
+    flat = run.replace("\\\n", "  ")  # same positions as `run`
+    for x in reversed(list(rx.finditer(flat))):
+        end = x.end() - 1 if flat[x.end():x.end() + 1] == ">" and x["rest"][-1:].isdigit() else x.end()  # 2>&1
+        opts, rest = _words(x["opts"]), _words(flat[x.start("rest"):end])
+        if opts is None or rest is None or _bare(opts, WITH_VALUE) or _bare(rest, UP_WITH_VALUE if up else WITH_VALUE):
+            continue
+        tail = ORPHANS.sub("", run[x.start("rest"):end]) if up else run[x.start("rest"):end]
+        gap = tail[len(tail.rstrip(" \t")):]  # before a redirect: `up -d 2>&1`
+        run = run[:x.start("rest")] + tail.rstrip(" \t") + (" --no-deps " if up else " ") + names + gap + run[end:]
+    return run
+
+
+def only(script: list[dict[str, str]], services: list[str] | None) -> list[dict[str, str]]:
+    """The steps, starting (and pulling) only `services`; all of them when None."""
+    if services is None:
+        return script
+    if not services or not all(SERVICE.fullmatch(n) for n in services):
+        raise ValueError("service names")
+    names = " ".join(services)
+    return [{**st, "run": _named(_named(st["run"], UP, names, True), PULL, names, False)} for st in script]
+
+
+def only_problem(script: list[dict[str, str]] | None, services: list[str] | None, known: list[str] | None) -> str:
+    """Why these services can't be deployed alone; "" when they can (or when it is all of them: None)."""
+    if services is None:
+        return ""
+    if not any(u.whole for u in ups(script)):
+        return CANNOT_ONLY
+    if not services:
+        return NONE_TO_DEPLOY
+    odd = [n for n in services if not SERVICE.fullmatch(n) or (known is not None and n not in known)]
+    return f"compose 파일에 없는 서비스예요: {', '.join(n[:60] for n in odd[:5])}. 배포할 서비스를 다시 골라 주세요." if odd else ""
+
+
+def only_of(services: list[str] | None, known: list[str] | None) -> list[str] | None:
+    """What is kept for 배포할 서비스: None for all of them, else the picked ones once each, in the file's order when known."""
+    if services is None:
+        return None
+    picked = list(dict.fromkeys(services))
+    if known and set(known) <= set(picked):
+        return None
+    return sorted(picked, key=lambda n: known.index(n) if n in known else len(known)) if known else picked
+
+
+def with_only(mode: str | None, down: list[str] | None, services: list[str] | None) -> tuple[str | None, list[str] | None]:
+    """배포 방식 within the services deployed: "down" takes down only those, "some" only the picked ones among them
+    (one not deployed would stay down)."""
+    if services is None or mode not in ("some", "down"):
+        return mode, down
+    if mode == "down":
+        return "some", list(services)
+    kept = [n for n in down or [] if n in services]
+    return ("some", kept) if kept else ("replace", None)
+
+
+def only_text(services: list[str] | None) -> str:
+    return f"배포할 서비스: {', '.join(services)} (나머지는 그대로)" if services else ""
