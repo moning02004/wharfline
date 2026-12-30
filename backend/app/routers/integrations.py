@@ -283,7 +283,18 @@ def list_builds(db: Session = Depends(get_db), scope: set[str] | None = Depends(
         q = q.where(m.Build.repo.in_(scope))
     running = list(db.scalars(q.where(m.Build.status.in_(("queued", "in_progress"))).order_by(m.Build.updated_at.desc()).limit(50)))
     recent = [b for b in db.scalars(q.order_by(m.Build.updated_at.desc()).limit(30)) if not b.active]
-    return [b.to_dict() for b in running + recent]
+    return [{**b.to_dict(), "repoUrl": repo_url(b), "pushed": [{"image": x["image"], "tag": x["tag"]} for x in b.pushed or []]}
+            for b in running + recent]
+
+
+def repo_url(b: m.Build) -> str | None:
+    """The repo's web page: the run's address up to owner/name (…/acme/app/actions/runs/7 → …/acme/app), else its host."""
+    if b.url:
+        at = b.url.lower().find(f"/{b.repo}")
+        end = at + len(b.repo) + 1
+        if at > 0 and (end == len(b.url) or b.url[end] in "/?#"):
+            return b.url[:end]
+    return f"https://{b.host}/{b.repo}" if b.host else None
 
 
 class BuildEndIn(BaseModel):
@@ -296,14 +307,15 @@ BUILD_END_LABEL = {"cancelled": "취소", "failure": "실패"}
 @router.post("/builds/{build_id}/end", dependencies=[Depends(require("resources"))])
 def end_build(build_id: int, body: BuildEndIn, db: Session = Depends(get_db), scope: set[str] | None = Depends(build_scope)):
     """End by hand a build left 빌드 중 (its end never came, or came out of order). Nothing deploys: images it pushed
-    stay held, as after any build that didn't succeed, and a Re-run that succeeds deploys them."""
+    stay held, as after any build that didn't succeed. If the host reports on it after all, that wins (hand_ended):
+    "running" brings back 빌드 중, and its real end deploys as any end does."""
     b = db.get(m.Build, build_id)
     if not b or (scope is not None and b.repo not in scope):
         raise HTTPException(404, "빌드를 찾지 못했어요.")
     if not b.active:
         raise HTTPException(409, "이미 끝난 빌드예요.")
     before = "대기" if b.status == "queued" else "빌드 중"
-    b.status, b.step, b.updated_at = body.status, None, time.time()
+    b.status, b.step, b.updated_at, b.hand_ended = body.status, None, time.time(), True
     held = sum(1 for x in b.pushed or [] if x.get("held"))
     s.log_act(db, "빌드 상태 변경", f"{b.repo} #{b.run_number or b.run_id} · {before} → {BUILD_END_LABEL[body.status]} (직접 바꿈)"
               + (f" · 올린 이미지 {held}개는 배포하지 않았어요" if held else ""), "warn")

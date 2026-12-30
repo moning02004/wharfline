@@ -126,6 +126,7 @@ export function Webhooks() {
     <>
       <PageHeader title={<Term k="webhook" />} desc="CI 빌드와 새 이미지 알림을 받아요." />
       <GitCard settings={git} provider={provider} onProvider={setProvider} />
+      <RecentBuildsCard />
       <StatusCheckCard />
     </>
   );
@@ -417,15 +418,6 @@ const GUIDE: Record<GitProvider, React.ReactNode[]> = {
 
 function GitCard({ settings, provider, onProvider }: { settings: GitSettings | null | undefined; provider: GitProvider; onProvider: (p: GitProvider) => void }) {
   const { withSudo, openModal, refresh, toast, can } = useApp();
-  const [poll, setPoll] = useState(0);
-  const builds = useApi<Build[]>("/builds", poll).data ?? [];
-  // Running ones first (the server sends them all, however old), then the most recent finished, up to 5 rows.
-  const running = builds.filter((b) => b.active);
-  const shown = [...running, ...builds.filter((b) => !b.active).slice(0, Math.max(0, 5 - running.length))];
-  const endBuild = (b: Build) => openModal((c) => <EndBuildModal build={b} onClose={c} />);
-  useEffect(() => {
-    setPoll(builds.some((b) => b.active) ? 3000 : 0);
-  }, [builds]);
   const url = `${window.location.origin}${settings?.path ?? "/api/hooks/git"}`;
   const name = PROVIDER_NAME[provider];
 
@@ -464,30 +456,6 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
               )}
             </div>
           </Field>
-          <div>
-            <div className="text-[12.5px] font-medium mb-1.5">최근 빌드</div>
-            <div className="rounded-md border border-line overflow-hidden">
-              {shown.map((b) => (
-                <div key={b.id} className="flex items-center gap-2.5 px-3 py-2 border-b border-line last:border-b-0 text-[12.5px] min-w-0">
-                  <StatusPillForBuild b={b} />
-                  <span className="text-faint text-[11.5px]">{PROVIDER_NAME[b.provider]}</span>
-                  <span className="font-mono truncate">{b.repo}</span>
-                  <span className="text-muted">#{b.runNumber ?? b.runId}</span>
-                  {b.tag && <Chip mono>{b.tag}</Chip>}
-                  <span className="ml-auto text-faint truncate">{b.active ? b.step ?? "대기" : b.title}</span>
-                  {b.active && (
-                    <span className="text-faint text-[11.5px] whitespace-nowrap" title={`마지막 소식 ${stamp(b.updatedAt)}`}>
-                      {since(b.updatedAt)}
-                    </span>
-                  )}
-                  {b.active && can("resources") && (
-                    <MoreMenu label={`#${b.runNumber ?? b.runId} 빌드 메뉴`} items={[{ label: "상태 바꾸기", icon: "edit", onClick: () => endBuild(b) }]} />
-                  )}
-                </div>
-              ))}
-              {!builds.length && <div className="px-3 py-4 text-center text-muted text-[12.5px]">아직 받은 빌드가 없어요.</div>}
-            </div>
-          </div>
         </div>
         <div className="flex flex-col gap-3 min-w-0">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -523,6 +491,127 @@ function GitCard({ settings, provider, onProvider }: { settings: GitSettings | n
         </div>
       </div>
     </Card>
+  );
+}
+
+const BUILDS_SHOWN = 10;
+
+/** 최근 빌드: running ones first (however long ago they were heard of), then the latest. Each row says which repo
+ *  (links to it), which action run (links to the run) and which images it pushed. */
+function RecentBuildsCard() {
+  const { openModal, can } = useApp();
+  const [poll, setPoll] = useState(0);
+  const [all, setAll] = useState(false);
+  const builds = useApi<Build[]>("/builds", poll).data;
+  useEffect(() => {
+    setPoll(builds?.some((b) => b.active) ? 3000 : 0);
+  }, [builds]);
+  const list = builds ?? [];
+  const rows = all ? list : list.slice(0, Math.max(BUILDS_SHOWN, list.filter((b) => b.active).length));
+  const endBuild = (b: Build) => openModal((c) => <EndBuildModal build={b} onClose={c} />);
+  return (
+    <Card>
+      <CardHeader title="최근 빌드" sub="웹훅으로 받은 CI 실행이에요. 레포나 액션을 누르면 Git 호스트에서 열려요." />
+      <TableWrap>
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>상태</th>
+              <th>레포</th>
+              <th>액션</th>
+              <th>이미지</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {!builds && (
+              <tr>
+                <td colSpan={5}>
+                  <Loading />
+                </td>
+              </tr>
+            )}
+            {builds && !list.length && (
+              <tr>
+                <td colSpan={5} className="!text-center text-muted py-6">
+                  아직 받은 빌드가 없어요.
+                </td>
+              </tr>
+            )}
+            {rows.map((b) => (
+              <tr key={b.id}>
+                <td className="whitespace-nowrap">
+                  <StatusPillForBuild b={b} />
+                  <div className="text-faint text-[11.5px] mt-0.5" title={`${b.active ? "마지막 소식" : "끝난 시각"} ${stamp(b.updatedAt)}`}>
+                    {since(b.updatedAt)}
+                  </div>
+                </td>
+                <td className="min-w-0 max-w-[280px]">
+                  {b.repoUrl ? (
+                    <a href={b.repoUrl} target="_blank" rel="noreferrer" className="link font-mono text-fg truncate block" title={`${b.repoUrl} 열기`}>
+                      {b.repo}
+                    </a>
+                  ) : (
+                    <span className="font-mono truncate block">{b.repo}</span>
+                  )}
+                  <div className="text-faint text-[11.5px] mt-0.5 truncate">
+                    {PROVIDER_NAME[b.provider]}
+                    {b.branch && ` · ${b.branch}`}
+                    {b.sha && <span className="font-mono"> · {b.sha.slice(0, 7)}</span>}
+                  </div>
+                </td>
+                <td className="min-w-0 max-w-[340px]">
+                  {b.url ? (
+                    <a href={b.url} target="_blank" rel="noreferrer" className="link text-fg truncate block" title="Git 호스트에서 이 실행 보기">
+                      {b.workflow || "빌드"} #{b.runNumber ?? b.runId}
+                    </a>
+                  ) : (
+                    <span className="truncate block">
+                      {b.workflow || "빌드"} #{b.runNumber ?? b.runId}
+                    </span>
+                  )}
+                  <div className="text-faint text-[11.5px] mt-0.5 truncate" title={b.title}>
+                    {b.active ? b.step ?? "대기" : b.title || "-"}
+                  </div>
+                </td>
+                <td className="min-w-0">
+                  <BuildImages b={b} />
+                </td>
+                <td className="text-right">
+                  {b.active && can("resources") && (
+                    <MoreMenu label={`#${b.runNumber ?? b.runId} 빌드 메뉴`} items={[{ label: "상태 바꾸기", icon: "edit", onClick: () => endBuild(b) }]} />
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableWrap>
+      {list.length > rows.length && (
+        <div className="flex justify-end px-5 py-3 border-t border-line">
+          <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
+            모두 보기 ({list.length})
+          </Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** The images a build pushed, as name:tag (full address on hover). Only its tag when no registered image took it. */
+function BuildImages({ b }: { b: Build }) {
+  const pushed = b.pushed ?? [];
+  if (!pushed.length) return b.tag ? <Chip mono>{b.tag}</Chip> : <span className="text-faint">-</span>;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {pushed.map((x) => (
+        <span key={`${x.image}:${x.tag}`} title={`${x.image}:${x.tag}`}>
+          <Chip mono>
+            {x.image.split("/").pop()}:{x.tag}
+          </Chip>
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -568,7 +657,7 @@ function EndBuildModal({ build: b, onClose }: { build: Build; onClose: () => voi
           />
         </Field>
         <Banner icon="info">
-          Git 호스트에서 이미 끝났는데 끝났다는 소식이 오지 않아 '빌드 중'으로 남은 빌드를 정리해요. 이 빌드로는 배포하지 않아요. 이 빌드가 올린 이미지도 배포하지 않고, 같은 실행을 다시 돌려(Re-run) 성공하면 그때 배포돼요.
+          Git 호스트에서 이미 끝났는데 끝났다는 소식이 오지 않아 '빌드 중'으로 남은 빌드를 정리해요. 이 빌드가 올린 이미지는 배포하지 않아요. 나중에 Git 호스트가 이 빌드 소식을 보내면 그게 우선해요. 아직 돌고 있으면 다시 '빌드 중'이 되고, 성공으로 끝나면 평소처럼 배포돼요.
           {b.url && (
             <>
               {" "}

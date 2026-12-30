@@ -151,6 +151,8 @@ def test_a_build_left_running_can_be_ended_by_hand(client, login, secret, hook_j
     listed = client.get("/api/builds").json()
     mine = next(b for b in listed if b["runId"] == 7101)  # still listed, with the running ones first
     assert mine["active"] and all(b["active"] for b in listed[: listed.index(mine) + 1])
+    assert mine["repoUrl"] == f"https://git.example/{REPO}"  # the run's address up to the repo
+    assert mine["pushed"] == [{"image": IMAGE, "tag": "v7.1.0"}]
 
     bid = mine["id"]
     assert client.post(f"/api/builds/{bid}/end", json={"status": "success"}).status_code == 422  # only 취소 or 실패
@@ -162,6 +164,31 @@ def test_a_build_left_running_can_be_ended_by_hand(client, login, secret, hook_j
     rows = act if isinstance(act, list) else act.get("items", [])
     assert any("빌드 상태 변경" in str(x) and "올린 이미지 1개는 배포하지 않았어요" in str(x) for x in rows)
     assert client.post("/api/builds/999999/end", json={"status": "cancelled"}).status_code == 404
+
+
+def test_a_build_ended_by_hand_still_follows_what_github_says_next(client, login, secret, hook_job):
+    send_hook(client, secret, "workflow_run", gh_run(7301, "in_progress"), "github")
+    pkg = {"action": "created", "package": {"type": "container", "name": "hook-demo", "version": "v7.3.0", "owner": {"login": "acme"}}}
+    send_hook(client, secret, "package", pkg)
+    bid = next(b for b in client.get("/api/builds").json() if b["runId"] == 7301)["id"]
+    assert client.post(f"/api/builds/{bid}/end", json={"status": "cancelled"}).status_code == 200
+
+    send_hook(client, secret, "workflow_job", gh_job(7301, "in_progress"), "github")  # it still runs after all
+    assert _stored(7301) == ("in_progress", 1)
+
+    bid = next(b for b in client.get("/api/builds").json() if b["runId"] == 7301)["id"]
+    assert client.post(f"/api/builds/{bid}/end", json={"status": "failure"}).status_code == 200
+    before = last_run_no(client)
+    r = send_hook(client, secret, "workflow_run", gh_run(7301, "completed", "success"), "github").json()
+    assert _stored(7301) == ("success", 1)
+    assert r["queued"] == ["hook · demo"]  # its real end deploys what it pushed, as any end does
+    run = wait_run(client, wait_auto_run(client, "hook · demo", before)["no"])
+    assert run["tag"] == "v7.3.0"
+
+    # ended by hand, then the host only repeats the end it already sent: nothing changes back
+    send_hook(client, secret, "workflow_run", gh_run(7302, "completed", "cancelled"), "github")
+    bid = next(b for b in client.get("/api/builds").json() if b["runId"] == 7302)["id"]
+    assert client.post(f"/api/builds/{bid}/end", json={"status": "failure"}).status_code == 409
 
 
 def test_overlapping_builds_show_the_newest_running_one(client, login, secret, hook_job):
@@ -260,11 +287,11 @@ def test_hook_rule_decides_which_tags_deploy(client, login, secret):
 
 def test_a_test_build_tag_shows_on_the_build_but_never_lands_on_the_image(client, login, secret, hook_job):
     send_hook(client, secret, "workflow_run", run_payload(5901, "in_progress"))
-    before = last_run_no(client)
     pkg = {"action": "created", "package": {"type": "container", "name": "hook-demo", "version": "wharfline-test-abc123", "owner": {"login": "acme"}}}
     r = send_hook(client, secret, "package", pkg).json()
-    assert "tags" not in r  # nothing recorded, nothing auto-deployed
-    assert last_run_no(client) == before
+    assert "tags" not in r and not r.get("queued")  # nothing recorded, nothing auto-deployed
+    # (asked by tag: auto-deploys earlier tests queued may still start now)
+    assert not [x for x in client.get("/api/runs").json() if x["tag"] == "wharfline-test-abc123"]
     assert _build(client, hook_job["id"])["tag"] == "wharfline-test-abc123"
     image = next(i for i in client.get("/api/registries").json()["images"] if i["ref"] == IMAGE)
     assert "wharfline-test-abc123" not in [t["name"] for t in image["tags"]]

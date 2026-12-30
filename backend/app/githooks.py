@@ -257,7 +257,7 @@ def _attempt(provider: str, raw: dict) -> int | None:
 def _late(b: m.Build, attempt: int | None, status: str) -> bool:
     """An event that arrived after a newer one: GitHub doesn't deliver webhooks in order, and taking it would turn a
     cancelled or finished build back into 빌드 중 with nothing left to end it."""
-    if attempt is None:
+    if attempt is None or b.hand_ended:  # an end set by hand was a guess: the host's own word wins
         return False
     now = b.attempt if b.attempt is not None else (1 if b.status not in ("queued", "in_progress") else None)
     if now is None:
@@ -273,7 +273,9 @@ def apply_run(db: Session, info: RunInfo) -> m.Build:
         return b
     if info.attempt is not None:
         b.attempt = max(info.attempt, b.attempt or 0)
-    was_active = b.active
+    # Ended by hand, it hadn't really ended: its real end, when it comes, deploys as any end does.
+    was_active = b.active or b.hand_ended
+    b.hand_ended = False
     if b.status == "success" and info.status in ("queued", "in_progress"):
         b.tag, b.pushed = None, []  # a rerun after a success starts over; after a failure it still has to deploy what was pushed
     b.run_number = info.run_number or b.run_number
@@ -320,6 +322,9 @@ def _set_step(db: Session, provider: str, repo: str, run_id: int, host: str, ste
         return b
     if attempt is not None:
         b.attempt = max(attempt, b.attempt or 0)
+    if b.hand_ended:  # it still runs after all
+        b.hand_ended = False
+        b.status = "in_progress"
     if step:
         b.step = step[:255]
     # A running job means the run is building, even if the run's own "in progress" event hasn't come yet.
@@ -541,7 +546,9 @@ def pushed_by(db: Session, ref: str, tag: str) -> tuple[m.Build | None, bool]:
 def package_push(payload: dict) -> tuple[str, str, str] | None:
     """(owner, name, tag) of a pushed container image, from Gitea's `package` or GitHub's `registry_package`/`package` event."""
     pkg = payload.get("package") or payload.get("registry_package") or {}
-    if str(payload.get("action")) not in ("created", "published"):
+    # GitHub: "published" for a new image, "updated" when a tag goes on an image it already has. An unchanged build
+    # (all layers from cache) comes out with the same digest, so its new tag arrives only as "updated".
+    if str(payload.get("action")) not in ("created", "published", "updated"):
         return None
     if str(pkg.get("type") or pkg.get("package_type") or "container").lower() != "container":
         return None

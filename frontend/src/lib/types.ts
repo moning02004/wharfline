@@ -441,6 +441,9 @@ export interface Build {
   startedAt: number;
   updatedAt: number;
   activeCount?: number; // how many builds of the repo run now (the one shown is the newest started)
+  /** GET /builds only: the repo's web page, and the registered images (with their tag) the build pushed. */
+  repoUrl?: string | null;
+  pushed?: { image: string; tag: string }[];
   /** Next to a job: where the deploy of this successful build is. A build the job already deployed isn't shown at all. */
   deployStage?: "waiting" | "approval" | "deploying" | null;
 }

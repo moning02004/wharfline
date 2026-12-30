@@ -78,6 +78,9 @@ def test_package_push_github():
     assert githooks.package_push({"action": "published", "registry_package": pkg}) == ("acme", "api-server", "v2.0.0")
     untagged = {**pkg, "package_version": {"version": "sha256:abc", "container_metadata": {"tag": {"name": ""}}}}
     assert githooks.package_push({"action": "published", "registry_package": untagged}) is None
+    # an unchanged image built again has the same digest: its new tag comes as "updated"
+    assert githooks.package_push({"action": "updated", "registry_package": pkg}) == ("acme", "api-server", "v2.0.0")
+    assert githooks.package_push({"action": "deleted", "registry_package": pkg}) is None
 
 
 def test_release_tags():

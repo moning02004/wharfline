@@ -685,6 +685,8 @@ class Build(Base):
     run_number: Mapped[int | None] = mapped_column(Integer)
     # GitHub's run_attempt (a Re-run keeps the run id and counts up). None: the host doesn't say (Gitea, GitLab).
     attempt: Mapped[int | None] = mapped_column(Integer)
+    # Ended by hand (상태 바꾸기) while its host never said so: whatever the host reports next still counts.
+    hand_ended: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     workflow: Mapped[str] = mapped_column(String(255), default="")
     title: Mapped[str] = mapped_column(String(512), default="")
     status: Mapped[str] = mapped_column(String(16))  # queued | in_progress | success | failure | cancelled | skipped
