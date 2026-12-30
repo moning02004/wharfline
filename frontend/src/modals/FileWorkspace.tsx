@@ -158,6 +158,7 @@ export function FileWorkspaceModal({
   update,
   onEnv,
   onClose,
+  onSave,
 }: {
   jobId: string | null;
   initial: BundleFile[];
@@ -165,8 +166,11 @@ export function FileWorkspaceModal({
   update: FileUpdate;
   onEnv: (vars: string[][]) => void;
   onClose: () => void;
+  /** Opened from the job page: 저장 saves the files right away (true: saved, close). Without it the job form saves them. */
+  onSave?: (files: BundleFile[]) => Promise<boolean>;
 }) {
   const { toast } = useApp();
+  const [saving, setSaving] = useState(false);
   const [files, setFiles] = useState<BundleFile[]>(initial);
   const mutate: FileUpdate = (fn) => {
     setFiles(fn);
@@ -490,9 +494,28 @@ export function FileWorkspaceModal({
         </aside>
       </div>
       <ModalFoot>
-        <Button variant="primary" onClick={onClose}>
-          완료
-        </Button>
+        {onSave ? (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              {dirty ? "저장하지 않고 닫기" : "닫기"}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!dirty || saving || files.some((f) => f.content === undefined)}
+              onClick={async () => {
+                setSaving(true);
+                if (await onSave(files)) onClose();
+                else setSaving(false);
+              }}
+            >
+              {saving ? "저장하는 중…" : "저장"}
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" onClick={onClose}>
+            완료
+          </Button>
+        )}
       </ModalFoot>
     </>
   );

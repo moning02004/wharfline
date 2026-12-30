@@ -129,7 +129,8 @@ export function EnvHistoryModal({ env, onClose }: { env: EnvSet; onClose: () => 
 /**
  * An env set's name that opens it, the way this member may change it (useEditEnv).
  */
-export function EnvLink({ name }: { name: string }) {
+/** The set's name, opening it to look at or change; `button` adds a 고치기 beside it, so it is plain that it can be changed. */
+export function EnvLink({ name, button }: { name: string; button?: boolean }) {
   const { toast, can } = useApp();
   const editEnv = useEditEnv();
   const open = (e: React.MouseEvent) => {
@@ -144,9 +145,19 @@ export function EnvLink({ name }: { name: string }) {
       })
       .catch((err) => toast(errMsg(err)));
   };
-  return (
-    <button type="button" onClick={open} className="link font-mono text-[12.5px]" title={can("env") ? "비밀번호를 확인하고 값을 보거나 고쳐요" : can("env_write") ? "새 값을 넣어 바꿔요" : undefined}>
+  const title = can("env") ? "비밀번호를 확인하고 값을 보거나 고쳐요" : can("env_write") ? "새 값을 넣어 바꿔요" : undefined;
+  const link = (
+    <button type="button" onClick={open} className="link font-mono text-[12.5px]" title={title}>
       {name}
     </button>
+  );
+  if (!button || !can("env_write")) return link;
+  return (
+    <span className="inline-flex items-center gap-2 flex-wrap">
+      {link}
+      <Button size="sm" variant="ghost" icon="edit" onClick={open} title={title}>
+        고치기
+      </Button>
+    </span>
   );
 }

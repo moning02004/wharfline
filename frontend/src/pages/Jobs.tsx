@@ -12,6 +12,7 @@ import { Icon, type IconName } from "../components/Icon";
 import { ModalBody, ModalHead } from "../components/Modal";
 import { EnvLink } from "../modals/EnvModals";
 import { FileHistoryModal } from "../modals/FileHistoryModal";
+import { FileWorkspaceModal } from "../modals/FileWorkspace";
 import { api, errMsg } from "../lib/api";
 import { since, stamp } from "../lib/time";
 import { ConfirmDelete } from "./Resources";
@@ -613,7 +614,7 @@ export function JobDetail() {
   const { id = "" } = useParams();
   const data = useJobs();
   const nav = useNavigate();
-  const { openModal, can, session, runAction } = useApp();
+  const { openModal, can, session, runAction, toast, refresh } = useApp();
   const { openLog } = useRun();
   const { menuItems, runButton, rollbackButton, edit } = useJobActions(() => nav("/jobs"));
   const job = data?.find((j) => j.id === id);
@@ -635,6 +636,32 @@ export function JobDetail() {
   const j = job;
   const mine = runs ?? [];
   const more = menuItems(j, { withEdit: false, withRuns: false, withRollback: false });
+  // 파일 고치기: the file editor, saving only the files (the rest of the job stays as it is).
+  const editFiles = () =>
+    openModal(
+      (c) => (
+        <FileWorkspaceModal
+          jobId={j.id}
+          initial={j.files}
+          start={null}
+          update={() => {}}
+          onEnv={() => toast(".env는 파일로 두지 않아요. 환경 변수는 아래 환경 변수에서 고쳐 주세요.", "error")}
+          onClose={c}
+          onSave={async (files) => {
+            try {
+              await api.put(`/jobs/${j.id}/files`, { files: files.map((f) => ({ path: f.path, content: f.content ?? "" })), filesVer: j.filesVer ?? 0 });
+              toast("파일을 저장했어요. 다음 배포부터 이 파일이 올라가요");
+              refresh();
+              return true;
+            } catch (e) {
+              toast(errMsg(e), "error");
+              return false;
+            }
+          }}
+        />
+      ),
+      "full",
+    );
   return (
     <>
       <BackLink />
@@ -729,6 +756,11 @@ export function JobDetail() {
                         <span className="inline-flex items-center gap-2 flex-wrap">
                           <span className="font-mono text-[12.5px]">v{j.filesVer}</span>
                           <span className="text-muted">{j.files.map((f) => f.path).join(", ")}</span>
+                          {j.canEdit && j.playbook.kind === "script" && !j.repoSource && !j.composePath && (
+                            <Button size="sm" variant="ghost" icon="edit" onClick={editFiles}>
+                              고치기
+                            </Button>
+                          )}
                           <Button size="sm" variant="ghost" icon="history" onClick={() => openModal((c) => <FileHistoryModal jobId={j.id} jobName={j.name} onClose={c} />, "wide")}>
                             기록
                           </Button>
@@ -736,7 +768,7 @@ export function JobDetail() {
                       ],
                     ] as [string, React.ReactNode][])
                   : []),
-                ...(j.kube ? [] : ([[<Term k="env" />, j.env ? <EnvLink name={j.env} /> : <span className="text-faint">없음</span>]] as [React.ReactNode, React.ReactNode][])),
+                ...(j.kube ? [] : ([[<Term k="env" />, j.env ? <EnvLink name={j.env} button /> : <span className="text-faint">없음</span>]] as [React.ReactNode, React.ReactNode][])),
               ]}
             />
           </div>

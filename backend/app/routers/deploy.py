@@ -5,6 +5,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -1221,6 +1222,49 @@ def update_job(job_id: str, body: JobUpdate, db: Session = Depends(get_db), scop
         s.log_act(db, "배포 작업 수정", f"{name} · {labels}")
     db.commit()
     db.refresh(job)  # reload playbook_repo when the repo changed
+    return job_view(db, job, scope, who)
+
+
+class JobFilesIn(BaseModel):
+    files: list[FileIn]
+    filesVer: int | None = None  # the version the editor opened: someone else saving in between is a 409
+
+
+@router.put("/jobs/{job_id}/files", dependencies=[Depends(require("job_edit"))])
+def update_job_files(job_id: str, body: JobFilesIn, db: Session = Depends(get_db), scope: set[str] | None = Depends(build_scope),
+                     who: m.Member | None = Depends(viewer)):
+    """The job's files only, from the job page: the same checks as saving the whole job, the rest kept as it is."""
+    me = s.current_member(db)
+    job = seen_job(db, job_id, me)
+    if not s.can_edit(me, job):
+        raise HTTPException(403, NO_EDIT)
+    if job.deploy_kind != "compose" or job.script is None:
+        raise HTTPException(400, "이 작업은 파일을 따로 두지 않아요.")
+    if job.repo:
+        raise HTTPException(400, "저장소에서 가져오는 파일이에요. 저장소에서 고쳐 주세요.")
+    if body.filesVer is not None and body.filesVer != (job.files_ver or 0):
+        raise HTTPException(409, "그사이 다른 사람이 파일을 고쳤어요. 다시 열어서 고쳐 주세요.")
+    files = bundles.check_files([f.model_dump() for f in body.files])
+    if job.compose:
+        files = compose_files(files)
+    ref, extra_images = derived_images(db, files, job.extra_images, job.tag_per_image)
+    kept = SimpleNamespace(upMode=None, downServices=None, autoServices=None)  # 배포 방식 and 자동 배포할 서비스 as saved
+    up = check_up(kept, job.script, files, job)  # type: ignore[arg-type]
+    auto = check_auto_services(kept, job.script, files, job)  # type: ignore[arg-type]
+    if not save_file_version(db, job, job.files, files):
+        return job_view(db, job, scope, who)
+    refs = buildrepos.refs_of(ref, extra_images)
+    had = buildrepos.refs_of(job.image, job.extra_images)
+    build = githooks.with_known(db, buildrepos.refit(job.build_repos, ref, extra_images), refs, [r for r in refs if r not in had])
+    old_build = job.build_repos or []
+    job.files, job.extra_images, job.image, job.default_tag = files, extra_images, ref, "latest"
+    job.up_mode, job.down_services = up
+    job.auto_services = auto
+    job.build_repos = build
+    share_links(db, job, old_build)
+    s.log_act(db, "배포 작업 수정", f"{job.name} · 파일 (v{job.files_ver})")
+    db.commit()
+    db.refresh(job)
     return job_view(db, job, scope, who)
 
 
