@@ -365,7 +365,23 @@ export function AddJobModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-type JobSort = "problems" | "deployed" | "created" | "name";
+type JobSort = "active" | "problems" | "deployed" | "created" | "name";
+
+/** 진행 중 먼저: what is moving now on top, finished ones at the bottom.
+ *  배포 중 → 빌드 중 → 배포 대기 → 승인 대기 → 실패 → 취소 → 완료 → 실행 기록 없음. */
+function activityRank(j: Job): number {
+  const builds = jobBuilds(j);
+  const stage = (st: string) => builds.some((b) => b.status === "success" && b.deployStage === st);
+  const s = j.last.status;
+  if (s === "run" || stage("deploying")) return 0;
+  if (builds.some((b) => b.active)) return 1;
+  if (s === "queued" || stage("waiting")) return 2;
+  if (s === "approval" || stage("approval")) return 3;
+  if (s === "bad" || s === "rejected" || builds.some((b) => b.status === "failure")) return 4;
+  if (s === "cancel") return 5;
+  if (s === "ok") return 6;
+  return 7;
+}
 type JobLayout = "table" | "cards";
 
 /** A per-browser preference (view, sort); falls back when storage is unavailable. */
@@ -396,7 +412,7 @@ export function Jobs() {
   const { openLog } = useRun();
   const nav = useNavigate();
   const [q, setQ] = useState("");
-  const [sort, setSort] = useStored<JobSort>("wharfline-jobs-sort", "problems", ["problems", "deployed", "created", "name"]);
+  const [sort, setSort] = useStored<JobSort>("wharfline-jobs-sort", "active", ["active", "problems", "deployed", "created", "name"]);
   const [layout, setLayout] = useStored<JobLayout>("wharfline-jobs-layout", "table", ["table", "cards"]);
   if (!data) return <Loading />;
 
@@ -419,7 +435,9 @@ export function Jobs() {
   };
   const rank: Record<Job["last"]["status"], number> = { bad: 0, rejected: 0, approval: 1, run: 2, queued: 2, warn: 3, cancel: 4, ok: 5 };
   const rows = [...found].sort((a, b) =>
-    sort === "problems"
+    sort === "active"
+      ? activityRank(a) - activityRank(b) || deployedAt(b) - deployedAt(a)
+      : sort === "problems"
       ? rank[a.last.status] - rank[b.last.status] || deployedAt(b) - deployedAt(a)
       : sort === "name"
       ? a.name.localeCompare(b.name, "ko")
@@ -474,6 +492,7 @@ export function Jobs() {
         </div>
         <span className="flex-1" />
         <Select aria-label="정렬" className="w-[140px]" value={sort} onChange={(e) => setSort(e.target.value as JobSort)}>
+          <option value="active">진행 중 먼저</option>
           <option value="problems">문제 먼저</option>
           <option value="deployed">마지막 실행순</option>
           <option value="created">최근 생성순</option>
