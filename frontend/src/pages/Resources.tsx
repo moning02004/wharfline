@@ -509,6 +509,14 @@ function RecentBuildsCard() {
   const list = builds ?? [];
   const rows = all ? list : list.slice(0, Math.max(BUILDS_SHOWN, list.filter((b) => b.active).length));
   const endBuild = (b: Build) => openModal((c) => <EndBuildModal build={b} onClose={c} />);
+  const open = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
+  // Every row has a menu; 상태 바꾸기 only while the build is still going (an ended one cannot change).
+  const buildMenu = (b: Build): MenuItem[] => [
+    { label: "액션 실행 보기", icon: "external", onClick: () => b.url && open(b.url), disabled: !b.url, title: b.url ? undefined : "Git 호스트 주소를 받지 못했어요" },
+    { label: "레포 열기", icon: "git", onClick: () => b.repoUrl && open(b.repoUrl), disabled: !b.repoUrl, title: b.repoUrl ? undefined : "Git 호스트 주소를 받지 못했어요" },
+    ...(b.sha ? [{ label: "커밋 복사", icon: "copy" as const, onClick: () => void navigator.clipboard?.writeText(b.sha!) }] : []),
+    ...(b.active && can("resources") ? [{ label: "상태 바꾸기", icon: "edit" as const, onClick: () => endBuild(b) }] : []),
+  ];
   return (
     <Card>
       <CardHeader title="최근 빌드" sub="웹훅으로 받은 CI 실행이에요. 레포나 액션을 누르면 Git 호스트에서 열려요." />
@@ -516,11 +524,11 @@ function RecentBuildsCard() {
         <table className="tbl">
           <thead>
             <tr>
-              <th>상태</th>
               <th>레포</th>
               <th>액션</th>
               <th>이미지</th>
-              <th />
+              <th>상태</th>
+              <th className="w-px" />
             </tr>
           </thead>
           <tbody>
@@ -540,12 +548,6 @@ function RecentBuildsCard() {
             )}
             {rows.map((b) => (
               <tr key={b.id}>
-                <td className="whitespace-nowrap">
-                  <StatusPillForBuild b={b} />
-                  <div className="text-faint text-[11.5px] mt-0.5" title={`${b.active ? "마지막 소식" : "끝난 시각"} ${stamp(b.updatedAt)}`}>
-                    {since(b.updatedAt)}
-                  </div>
-                </td>
                 <td className="min-w-0 max-w-[280px]">
                   {b.repoUrl ? (
                     <a href={b.repoUrl} target="_blank" rel="noreferrer" className="link font-mono text-fg truncate block" title={`${b.repoUrl} 열기`}>
@@ -577,10 +579,14 @@ function RecentBuildsCard() {
                 <td className="min-w-0">
                   <BuildImages b={b} />
                 </td>
+                <td className="whitespace-nowrap">
+                  <StatusPillForBuild b={b} />
+                  <div className="text-faint text-[11.5px] mt-0.5" title={`${b.active ? "마지막 소식" : "끝난 시각"} ${stamp(b.updatedAt)}`}>
+                    {since(b.updatedAt)}
+                  </div>
+                </td>
                 <td className="text-right">
-                  {b.active && can("resources") && (
-                    <MoreMenu label={`#${b.runNumber ?? b.runId} 빌드 메뉴`} items={[{ label: "상태 바꾸기", icon: "edit", onClick: () => endBuild(b) }]} />
-                  )}
+                  <MoreMenu label={`#${b.runNumber ?? b.runId} 빌드 메뉴`} items={buildMenu(b)} />
                 </td>
               </tr>
             ))}
